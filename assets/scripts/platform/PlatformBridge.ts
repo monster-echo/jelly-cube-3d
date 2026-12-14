@@ -2,6 +2,7 @@
 // Supports: iOS / Android (native.reflection), WeChat Mini-Game (wx), Web fallback.
 
 import { native, sys } from 'cc';
+import { AnalyticsService } from './AnalyticsService';
 
 export type AdPlacement = 'hint' | 'double_reward' | 'skin_trial' | 'level_complete';
 
@@ -28,22 +29,28 @@ class PlatformBridgeImpl {
         if (this._adBusy) return false;
         this._adBusy = true;
         try {
+            let earned = false;
             if (sys.isNative && sys.os === sys.OS.IOS) {
-                return await this._callNativeAsync('AdMobBridge', 'showRewardedAd:', placement);
-            }
-            if (sys.isNative && sys.os === sys.OS.ANDROID) {
-                return await this._callNativeAsync(
+                earned = await this._callNativeAsync('AdMobBridge', 'showRewardedAd:', placement);
+            } else if (sys.isNative && sys.os === sys.OS.ANDROID) {
+                earned = await this._callNativeAsync(
                     'com/jellycube3d/bridge/AdMobBridge',
                     'showRewardedAd',
                     placement,
                 );
+            } else if (this.isWeChat) {
+                earned = await this._showWeChatRewarded(placement);
+            } else {
+                // Web / Preview mode: simulate a short rewarded ad completion
+                await new Promise((r) => setTimeout(r, 350));
+                earned = true;
             }
-            if (this.isWeChat) {
-                return await this._showWeChatRewarded(placement);
+            if (earned) {
+                AnalyticsService.logEvent('ad_rewarded_complete', { placement });
+            } else {
+                AnalyticsService.logEvent('ad_rewarded_dismissed', { placement });
             }
-            // Web / Preview mode: simulate a short rewarded ad completion
-            await new Promise((r) => setTimeout(r, 350));
-            return true;
+            return earned;
         } finally {
             this._adBusy = false;
         }
@@ -81,6 +88,43 @@ class PlatformBridgeImpl {
                 visible,
             );
         }
+    }
+
+    /** Opens Google's UMP privacy choices form on native mobile. */
+    showAdPrivacyOptions(): void {
+        if (sys.isNative && sys.os === sys.OS.IOS) {
+            this._callIosNoArg('AdMobBridge', 'showPrivacyOptions');
+        } else if (sys.isNative && sys.os === sys.OS.ANDROID) {
+            native.reflection.callStaticMethod(
+                'com/jellycube3d/bridge/AdMobBridge',
+                'showPrivacyOptions',
+                '()V',
+            );
+        }
+    }
+
+    /** Returns Google's UMP decision about whether a privacy-options entry is required. */
+    isAdPrivacyOptionsRequired(): boolean {
+        if (!sys.isNative) return false;
+        if (sys.os === sys.OS.IOS) {
+            return Boolean(this._callIosNoArg('AdMobBridge', 'isPrivacyOptionsRequired'));
+        }
+        if (sys.os === sys.OS.ANDROID) {
+            return native.reflection.callStaticMethod(
+                'com/jellycube3d/bridge/AdMobBridge',
+                'isPrivacyOptionsRequired',
+                '()Z',
+            ) as boolean;
+        }
+        return false;
+    }
+
+    private _callIosNoArg(className: string, methodName: string): unknown {
+        const fn = native.reflection.callStaticMethod as unknown as (
+            cls: string,
+            method: string,
+        ) => unknown;
+        return fn(className, methodName);
     }
 
     /** Light / Medium / Success tactile feedback. */

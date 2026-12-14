@@ -37,7 +37,7 @@ class JellyAudioImpl {
         node.parent = scene;
         this._bgm = node.addComponent(AudioSource);
         this._bgm.loop = true;
-        this._bgm.volume = 0.32;
+        this._bgm.volume = 0.22;
         // Small pool: reuse players instead of creating one per shot, which
         // is what made rapid snaps risky on native.
         for (let i = 0; i < 3; i++) {

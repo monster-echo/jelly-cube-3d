@@ -18,7 +18,6 @@ export interface JellyLevelDef {
     maxMoves: number;
     goal: PatternGoal;
     seed: number;
-    rewardCoins: number;
 }
 
 const LEVEL_TITLES: ReadonlyArray<{ title: string; subtitle: string }> = [
@@ -87,7 +86,6 @@ export function getLevelDef(levelId: number): JellyLevelDef {
 
     const parMoves = scrambleSteps;
     const maxMoves = scrambleSteps + Math.max(4, Math.ceil(scrambleSteps * 1.2));
-    const rewardCoins = 15 + id * 3;
 
     return {
         id,
@@ -99,7 +97,6 @@ export function getLevelDef(levelId: number): JellyLevelDef {
         maxMoves,
         goal,
         seed: 20261120 + id * 7919,
-        rewardCoins,
     };
 }
 
@@ -119,7 +116,6 @@ export function getDailyChallengeDef(dateKey: string): JellyLevelDef {
         maxMoves: 24,
         goal: 'solved',
         seed: hash >>> 0,
-        rewardCoins: 60,
     };
 }
 

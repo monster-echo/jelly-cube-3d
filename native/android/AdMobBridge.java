@@ -3,6 +3,7 @@ package com.jellycube3d.bridge;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -22,6 +23,15 @@ import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.rewarded.RewardedAd;
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback;
+import com.google.android.ump.ConsentInformation;
+import com.google.android.ump.ConsentRequestParameters;
+import com.google.android.ump.UserMessagingPlatform;
+import com.google.firebase.analytics.FirebaseAnalytics;
+import com.google.firebase.crashlytics.FirebaseCrashlytics;
+
+import org.json.JSONObject;
+
+import java.util.Iterator;
 
 public class AdMobBridge {
     // Production App ID (AndroidManifest.xml APPLICATION_ID): ca-app-pub-2271052258925299~2443463295
@@ -38,14 +48,74 @@ public class AdMobBridge {
     private static boolean sInterstitialLoading = false;
     private static long sLastInterstitialMs = 0L;
     private static AdView sBannerView;
+    private static ConsentInformation sConsentInformation;
+    private static boolean sCanRequestAds = false;
+    private static boolean sAdsInitializationStarted = false;
+    private static FirebaseAnalytics sAnalytics;
 
     public static void init(Activity activity) {
         sActivity = activity;
-        MobileAds.initialize(activity, initializationStatus -> preloadAds());
+        try {
+            sAnalytics = FirebaseAnalytics.getInstance(activity);
+        } catch (Exception ignored) {
+        }
+        sConsentInformation = UserMessagingPlatform.getConsentInformation(activity);
+        ConsentRequestParameters params = new ConsentRequestParameters.Builder().build();
+        // UMP requires a fresh consent-information update at every launch.
+        sConsentInformation.requestConsentInfoUpdate(
+            activity,
+            params,
+            () -> UserMessagingPlatform.loadAndShowConsentFormIfRequired(
+                activity,
+                formError -> {
+                    sCanRequestAds = sConsentInformation.canRequestAds();
+                    initializeAdsIfAllowed();
+                }
+            ),
+            requestError -> {
+                // An update can fail offline. UMP retains any valid prior choice.
+                sCanRequestAds = sConsentInformation.canRequestAds();
+                initializeAdsIfAllowed();
+            }
+        );
+    }
+
+    private static void initializeAdsIfAllowed() {
+        if (sActivity == null || !sCanRequestAds) return;
+        if (sAdsInitializationStarted) {
+            preloadAds();
+            return;
+        }
+        sAdsInitializationStarted = true;
+        MobileAds.initialize(sActivity, initializationStatus -> preloadAds());
+    }
+
+    public static void showPrivacyOptions() {
+        if (sActivity == null || sConsentInformation == null) return;
+        sActivity.runOnUiThread(() -> UserMessagingPlatform.showPrivacyOptionsForm(
+            sActivity,
+            formError -> {
+                sCanRequestAds = sConsentInformation.canRequestAds();
+                if (sBannerView != null && !sCanRequestAds) {
+                    sBannerView.setVisibility(View.GONE);
+                }
+                if (!sCanRequestAds) {
+                    sRewardedAd = null;
+                    sInterstitialAd = null;
+                }
+                if (sCanRequestAds) preloadAds();
+            }
+        ));
+    }
+
+    public static boolean isPrivacyOptionsRequired() {
+        return sConsentInformation != null
+            && sConsentInformation.getPrivacyOptionsRequirementStatus()
+                == ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED;
     }
 
     public static void preloadAds() {
-        if (sActivity == null) return;
+        if (sActivity == null || !sCanRequestAds) return;
         sActivity.runOnUiThread(() -> {
             AdRequest req = new AdRequest.Builder().build();
             if (sRewardedAd == null && !sRewardedLoading) {
@@ -90,7 +160,7 @@ public class AdMobBridge {
     }
 
     public static void showRewardedAd(String placement, String cbName) {
-        if (sActivity == null) {
+        if (sActivity == null || !sCanRequestAds) {
             evalJs(cbName, false);
             return;
         }
@@ -123,7 +193,7 @@ public class AdMobBridge {
     }
 
     public static void showInterstitialAd(String placement) {
-        if (sActivity == null) return;
+        if (sActivity == null || !sCanRequestAds) return;
         long now = System.currentTimeMillis();
         if (now - sLastInterstitialMs < INTERSTITIAL_COOLDOWN_MS) return;
         sActivity.runOnUiThread(() -> {
@@ -150,7 +220,7 @@ public class AdMobBridge {
     }
 
     public static void setBannerVisible(boolean visible) {
-        if (sActivity == null) return;
+        if (sActivity == null || (visible && !sCanRequestAds)) return;
         sActivity.runOnUiThread(() -> {
             if (sBannerView == null && visible) {
                 sBannerView = new AdView(sActivity);
@@ -180,5 +250,35 @@ public class AdMobBridge {
                 sActivity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)));
             }
         });
+    }
+
+    public static void logAnalyticsEvent(String eventName, String paramsJson) {
+        if (sAnalytics == null || eventName == null || eventName.isEmpty()) return;
+        Bundle bundle = new Bundle();
+        try {
+            if (paramsJson != null && !paramsJson.isEmpty()) {
+                JSONObject obj = new JSONObject(paramsJson);
+                Iterator<String> keys = obj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    Object v = obj.opt(k);
+                    if (v instanceof Number) {
+                        bundle.putDouble(k, ((Number) v).doubleValue());
+                    } else if (v != null) {
+                        bundle.putString(k, String.valueOf(v));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        sAnalytics.logEvent(eventName, bundle);
+    }
+
+    public static void recordError(String domain, String message) {
+        try {
+            String msg = (domain != null ? domain : "JellyCube3D") + ": " + (message != null ? message : "Unknown error");
+            FirebaseCrashlytics.getInstance().recordException(new RuntimeException(msg));
+        } catch (Exception ignored) {
+        }
     }
 }

@@ -6,6 +6,10 @@
 #import <StoreKit/StoreKit.h>
 #import <AppTrackingTransparency/AppTrackingTransparency.h>
 #import <GoogleMobileAds/GoogleMobileAds.h>
+#import <UserMessagingPlatform/UserMessagingPlatform.h>
+#import <FirebaseCore/FirebaseCore.h>
+#import <FirebaseAnalytics/FirebaseAnalytics.h>
+#import <FirebaseCrashlytics/FirebaseCrashlytics.h>
 #include "cocos/bindings/jswrapper/SeApi.h"
 #include "cocos/application/ApplicationManager.h"
 #include <string>
@@ -21,7 +25,13 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
 + (void)showRewardedAd:(NSString *)placement callback:(NSString *)cbName;
 + (void)showInterstitialAd:(NSString *)placement;
 + (void)setBannerVisible:(NSString *)visibleFlag;
++ (void)showPrivacyOptions;
++ (BOOL)isPrivacyOptionsRequired;
 + (void)requestReview:(NSString *)unused;
++ (void)requestTrackingAuthorizationIfNeeded;
++ (void)loadAds;
++ (void)logAnalyticsEvent:(NSString *)eventName paramsJson:(NSString *)paramsJson;
++ (void)recordError:(NSString *)domain message:(NSString *)message;
 @end
 
 @implementation AdMobBridge {
@@ -33,6 +43,8 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
     GADBannerView *_bannerView;
     NSString *_pendingRewardCb;
     BOOL _rewardEarned;
+    BOOL _consentFlowStarted;
+    BOOL _adsInitializationStarted;
 }
 
 + (NSString *)launchValue:(NSString *)key {
@@ -81,16 +93,69 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
 }
 
 + (void)preloadAds {
+    if ([FIRApp defaultApp] == nil &&
+        [[NSBundle mainBundle] pathForResource:@"GoogleService-Info" ofType:@"plist"] != nil) {
+        [FIRApp configure];
+    }
     AdMobBridge *s = [self shared];
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
-        // ATT prompt intentionally omitted: without a matching "tracks users"
-        // App Privacy declaration, Apple blocks the submission
-        // (STATE_ERROR.BINARY_INDICATES_APP_TRACKS_USERS). AdMob serves
-        // non-personalized ads; enable ATT together with updated privacy
-        // labels in a later release.
-        [GADMobileAds.sharedInstance startWithCompletionHandler:nil];
-    });
+    if (!s->_consentFlowStarted) {
+        s->_consentFlowStarted = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UMPRequestParameters *parameters = [[UMPRequestParameters alloc] init];
+            [UMPConsentInformation.sharedInstance
+                requestConsentInfoUpdateWithParameters:parameters
+                                     completionHandler:^(NSError *requestError) {
+                if (requestError) {
+                    if (UMPConsentInformation.sharedInstance.canRequestAds) {
+                        [self requestTrackingAuthorizationIfNeeded];
+                    }
+                    return;
+                }
+                [UMPConsentForm loadAndPresentIfRequiredFromViewController:nil
+                    completionHandler:^(NSError *formError) {
+                        if (UMPConsentInformation.sharedInstance.canRequestAds) {
+                            [self requestTrackingAuthorizationIfNeeded];
+                        }
+                    }];
+            }];
+        });
+        return;
+    }
+    if (!UMPConsentInformation.sharedInstance.canRequestAds) return;
+
+    if (!s->_adsInitializationStarted) {
+        s->_adsInitializationStarted = YES;
+        [GADMobileAds.sharedInstance startWithCompletionHandler:^(GADInitializationStatus *status) {
+            [self loadAds];
+        }];
+        return;
+    }
+    [self loadAds];
+}
+
++ (void)requestTrackingAuthorizationIfNeeded {
+    if (@available(iOS 14, *)) {
+        NSString *usageDesc = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSUserTrackingUsageDescription"];
+        if (usageDesc.length > 0 &&
+            ATTrackingManager.trackingAuthorizationStatus == ATTrackingManagerAuthorizationStatusNotDetermined) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+                [ATTrackingManager requestTrackingAuthorizationWithCompletionHandler:^(ATTrackingManagerAuthorizationStatus status) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self preloadAds]; });
+                }];
+            } else {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self requestTrackingAuthorizationIfNeeded];
+                });
+            }
+            return;
+        }
+    }
+    [self preloadAds];
+}
+
++ (void)loadAds {
+    AdMobBridge *s = [self shared];
+    if (!UMPConsentInformation.sharedInstance.canRequestAds) return;
 
     if (!s->_rewardedAd && !s->_rewardedLoading) {
         s->_rewardedLoading = YES;
@@ -119,10 +184,33 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
     }
 }
 
++ (void)showPrivacyOptions {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *vc = [self rootVC];
+        if (!vc) return;
+        [UMPConsentForm presentPrivacyOptionsFormFromViewController:vc
+            completionHandler:^(NSError *error) {
+                AdMobBridge *s = [self shared];
+                if (!UMPConsentInformation.sharedInstance.canRequestAds) {
+                    s->_rewardedAd = nil;
+                    s->_interstitialAd = nil;
+                    s->_bannerView.hidden = YES;
+                } else {
+                    [self preloadAds];
+                }
+            }];
+    });
+}
+
++ (BOOL)isPrivacyOptionsRequired {
+    return UMPConsentInformation.sharedInstance.privacyOptionsRequirementStatus ==
+        UMPPrivacyOptionsRequirementStatusRequired;
+}
+
 + (void)showRewardedAd:(NSString *)placement callback:(NSString *)cbName {
     dispatch_async(dispatch_get_main_queue(), ^{
         AdMobBridge *s = [self shared];
-        if (!s->_rewardedAd) {
+        if (!UMPConsentInformation.sharedInstance.canRequestAds || !s->_rewardedAd) {
             [self preloadAds];
             [self evalJsCallback:cbName ok:NO];
             return;
@@ -146,6 +234,7 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
 + (void)showInterstitialAd:(NSString *)placement {
     dispatch_async(dispatch_get_main_queue(), ^{
         AdMobBridge *s = [self shared];
+        if (!UMPConsentInformation.sharedInstance.canRequestAds) return;
         NSTimeInterval now = CACurrentMediaTime();
         if (now - s->_lastInterstitialTime < kInterstitialCooldownSec) {
             return;
@@ -186,6 +275,7 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
 
 + (void)setBannerVisible:(NSString *)visibleFlag {
     BOOL show = [visibleFlag isEqualToString:@"1"];
+    if (show && !UMPConsentInformation.sharedInstance.canRequestAds) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         AdMobBridge *s = [self shared];
         if (!s->_bannerView && show) {
@@ -214,6 +304,29 @@ static const NSTimeInterval kInterstitialCooldownSec = 60.0;
             [SKStoreReviewController requestReview];
         }
     });
+}
+
++ (void)logAnalyticsEvent:(NSString *)eventName paramsJson:(NSString *)paramsJson {
+    if ([FIRApp defaultApp] == nil || eventName.length == 0) return;
+    NSDictionary *dict = nil;
+    if (paramsJson.length > 0) {
+        NSData *data = [paramsJson dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            dict = (NSDictionary *)obj;
+        }
+    }
+    [FIRAnalytics logEventWithName:eventName parameters:dict];
+}
+
++ (void)recordError:(NSString *)domain message:(NSString *)message {
+    if ([FIRApp defaultApp] == nil) return;
+    NSString *errDomain = domain.length > 0 ? domain : @"JellyCube3D";
+    NSString *errMsg = message.length > 0 ? message : @"Unknown error";
+    NSError *err = [NSError errorWithDomain:errDomain
+                                       code:1
+                                   userInfo:@{NSLocalizedDescriptionKey: errMsg}];
+    [[FIRCrashlytics crashlytics] recordError:err];
 }
 
 @end

@@ -28,6 +28,7 @@ import {
     TOTAL_LEVELS,
 } from '../core/JellyLevels';
 import { getSkinById } from '../core/JellySkins';
+import { AnalyticsService } from '../platform/AnalyticsService';
 import {
     JellySaveData,
     loadSaveData,
@@ -53,8 +54,9 @@ export interface GameUIState {
     elapsedMs: number;
     canUndo: boolean;
     solved: boolean;
+    replaying: boolean;
     assistedSolve: boolean;
-    coins: number;
+    hints: number;
     activeSkinId: string;
     unlockedSkins: string[];
     unlockedLevel: number;
@@ -104,6 +106,9 @@ export class JellyGameController extends Component {
     private _assistedSolve = false;
     private _autoSolving = false;
     private _replaying = false;
+    private _replaySeq = 0;
+    private _replayIdx = 0;
+    private _replayOnComplete: (() => void) | null = null;
     private _sharedToday = false;
     private _toast = '';
     private _lastDailyRewardLabel = '';
@@ -178,8 +183,9 @@ export class JellyGameController extends Component {
             elapsedMs: this.getCurrentElapsedMs(),
             canUndo: this._cube.canUndo && !this._solved,
             solved: this._solved,
+            replaying: this._replaying,
             assistedSolve: this._assistedSolve,
-            coins: this._save.coins,
+            hints: this._save.hints,
             activeSkinId: this._save.activeSkin,
             unlockedSkins: [...this._save.unlockedSkins],
             unlockedLevel: this._save.unlockedLevel,
@@ -208,7 +214,7 @@ export class JellyGameController extends Component {
         this._save.lastCheckInDate = today;
         this._save.checkInStreak += 1;
         const reward = getCheckInReward(this._save.checkInStreak);
-        this._save.coins += reward.coins;
+        this._save.hints += reward.hints;
         persistSaveData(this._save);
         this._emit(`Welcome back! ${reward.label}`);
     }
@@ -247,6 +253,11 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
+        AnalyticsService.logEvent('level_start', {
+            level_id: this._currentLevel.id,
+            cube_size: this._currentLevel.cubeSize,
+            mode: 'level',
+        });
         this._emit('');
     }
 
@@ -264,6 +275,11 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(this._currentLevel.cubeSize);
+        AnalyticsService.logEvent('level_start', {
+            level_id: 0,
+            cube_size: this._currentLevel.cubeSize,
+            mode: 'daily',
+        });
         this._emit('');
     }
 
@@ -281,6 +297,11 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
+        AnalyticsService.logEvent('level_start', {
+            level_id: 0,
+            cube_size: size,
+            mode: 'challenge',
+        });
         this._emit(`${size}×${size} Speedrun ready! Twist to start`);
     }
 
@@ -298,6 +319,11 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
         this.cameraRig?.resetView(size);
+        AnalyticsService.logEvent('level_start', {
+            level_id: 0,
+            cube_size: size,
+            mode: 'free',
+        });
         this._emit('');
     }
 
@@ -335,39 +361,38 @@ export class JellyGameController extends Component {
         else this.startFreePlay(this._freeSize);
     }
 
-    async triggerHint(useCoins: boolean): Promise<void> {
+    async triggerHint(source: 'stock' | 'ad' = 'stock'): Promise<void> {
         if (this._solved || this._autoSolving) return;
         const hint = this._cube.hintNextMove();
         if (!hint) return;
-        if (useCoins) {
-            if (this._save.coins < 20) {
-                this._emit('Need 20 🍬');
-                return;
-            }
-            this._save.coins -= 20;
+        if (this.cubeView?.hasActiveHint()) {
+            this.cubeView.playHintMotion(hint);
+            JellyAudio.playPoke();
+            this._emit('Follow the highlighted slice direction');
+            return;
+        }
+        let toast = 'Follow the highlighted slice direction';
+        if (source === 'stock') {
+            if (this._save.hints <= 0) return;
+            this._save.hints -= 1;
             persistSaveData(this._save);
         } else {
             const ok = await PlatformBridge.showRewardedAd('hint');
             if (!ok) return;
+            // Rewarded video grants 5 hints: consume 1 immediately and bank 4.
+            this._save.hints += 4;
+            persistSaveData(this._save);
+            toast = '+5 Hints! Follow the highlighted slice';
         }
         this.cubeView?.playHintMotion(hint);
         JellyAudio.playPoke();
-        this._emit('Follow the highlighted slice direction');
+        this._emit(toast);
     }
 
-    async triggerTutorial(useCoins: boolean): Promise<void> {
+    async triggerTutorial(): Promise<void> {
         if (this._solved || this._autoSolving) return;
-        if (useCoins) {
-            if (this._save.coins < 60) {
-                this._emit('Need 60 🍬');
-                return;
-            }
-            this._save.coins -= 60;
-            persistSaveData(this._save);
-        } else {
-            const ok = await PlatformBridge.showRewardedAd('hint');
-            if (!ok) return;
-        }
+        const ok = await PlatformBridge.showRewardedAd('hint');
+        if (!ok) return;
         this._assistedSolve = true;
         this._autoSolving = true;
         this._emit('Tutorial running (unranked)');
@@ -390,6 +415,8 @@ export class JellyGameController extends Component {
     replayLastSolve(onComplete: () => void): void {
         if (this._replaying || this._lastPlayerMoves.length === 0) return;
         this._replaying = true;
+        this._replayOnComplete = onComplete;
+        const seq = ++this._replaySeq;
         if (this._playMode === 'level' || this._playMode === 'daily') {
             setupCubeForLevel(this._cube, this._currentLevel);
         } else {
@@ -398,65 +425,62 @@ export class JellyGameController extends Component {
         this.cubeView?.bindCube(this._cube);
         this.cubeView?.applySkin(getSkinById(this._save.activeSkin));
 
-        let idx = 0;
+        this._replayIdx = 0;
         const total = this._lastPlayerMoves.length;
         this._emit(`Replaying 0 / ${total}`);
 
         const step = () => {
-            if (!this._replaying) return;
-            if (idx >= total) {
+            if (!this._replaying || seq !== this._replaySeq) return;
+            if (this._replayIdx >= total) {
                 this._replaying = false;
+                const cb = this._replayOnComplete;
+                this._replayOnComplete = null;
                 this.cubeView?.triggerSolveBounce();
                 JellyAudio.playSolveChord();
-                this.scheduleOnce(() => onComplete(), 0.55);
+                this._emit();
+                this.scheduleOnce(() => {
+                    if (seq === this._replaySeq) cb?.();
+                }, 0.6);
                 return;
             }
-            const m = this._lastPlayerMoves[idx++];
+            const m = this._lastPlayerMoves[this._replayIdx++];
             this._cube.applyMove(m, false);
             this.cubeView?.syncImmediate();
             this.cubeView?.animateMove(m, -m.quarterTurns * 90, 0);
             JellyAudio.playSnap(this._cube.solvedFaceCount());
-            this._emit(`Replaying ${idx} / ${total}`);
-            this.scheduleOnce(() => step(), 0.38);
+            this._emit(`Replaying ${this._replayIdx} / ${total}`);
+            this.scheduleOnce(() => step(), 0.36);
         };
-        this.scheduleOnce(() => step(), 0.38);
+        this.scheduleOnce(() => step(), 0.36);
     }
 
-    async claimFreeSugarAd(): Promise<void> {
-        const ok = await PlatformBridge.showRewardedAd('double_reward');
-        if (!ok) return;
-        this._save.coins += 30;
-        persistSaveData(this._save);
-        JellyAudio.playSolveChord();
-        this._emit('Rewarded Ad complete! +30 🍬');
+    skipReplay(): void {
+        this._replaySeq++;
+        if (this._replaying) {
+            this._replaying = false;
+            while (this._replayIdx < this._lastPlayerMoves.length) {
+                this._cube.applyMove(this._lastPlayerMoves[this._replayIdx++], false);
+            }
+            this.cubeView?.syncImmediate();
+            this.cubeView?.triggerSolveBounce();
+        }
+        const cb = this._replayOnComplete;
+        this._replayOnComplete = null;
+        this._emit();
+        cb?.();
     }
 
-    async claimDoubleRewardWithAd(): Promise<number> {
-        const ok = await PlatformBridge.showRewardedAd('double_reward');
-        if (!ok) return 0;
-        const bonus =
-            this._playMode === 'challenge'
-                ? this._challengeSize * 8
-                : this._playMode === 'free'
-                  ? 20
-                  : this._currentLevel.rewardCoins;
-        this._save.coins += bonus;
-        persistSaveData(this._save);
-        this._emit(`2× Sugar +${bonus}!`);
-        return bonus;
-    }
-
-    async shareForSugar(): Promise<void> {
+    async shareForHints(): Promise<void> {
         const ok = await PlatformBridge.shareGame(
             'Jelly Cube 3D',
             `I reached Level ${this._save.unlockedLevel} in Jelly Cube 3D!`,
         );
         if (ok && !this._sharedToday) {
             this._sharedToday = true;
-            this._save.coins += 15;
+            this._save.hints += 1;
             persistSaveData(this._save);
             JellyAudio.playSolveChord();
-            this._emit('Shared! +15 🍬');
+            this._emit('Shared! +1 Hint');
         }
     }
 
@@ -464,7 +488,7 @@ export class JellyGameController extends Component {
         PlatformBridge.openStoreReview();
     }
 
-    selectOrUnlockSkin(skinId: string): boolean {
+    async selectOrUnlockSkin(skinId: string): Promise<boolean> {
         const skin = getSkinById(skinId);
         if (this._save.unlockedSkins.includes(skin.id)) {
             this._save.activeSkin = skin.id;
@@ -473,11 +497,8 @@ export class JellyGameController extends Component {
             this._emit(`Equipped: ${skin.name}`);
             return true;
         }
-        if (this._save.coins < skin.cost) {
-            this._emit(`Need ${skin.cost} 🍬`);
-            return false;
-        }
-        this._save.coins -= skin.cost;
+        const ok = await PlatformBridge.showRewardedAd('skin_trial');
+        if (!ok) return false;
         this._save.unlockedSkins.push(skin.id);
         this._save.activeSkin = skin.id;
         persistSaveData(this._save);
@@ -567,8 +588,6 @@ export class JellyGameController extends Component {
 
     private _onTouchEnd(): void {
         this._orbiting = false;
-        // Banner belongs to the home screen only; in-game it covered the dock.
-        PlatformBridge.setBannerVisible(this._onHome && !this.uiBlocking);
 
         if (!this._drag) return;
         const drag = this._drag;
@@ -710,6 +729,14 @@ export class JellyGameController extends Component {
         this.cubeView?.triggerSolveBounce();
         JellyAudio.playSolveChord();
         PlatformBridge.vibrate('success', this._save.haptics);
+        AnalyticsService.logEvent('level_complete', {
+            level_id: this._playMode === 'level' ? this._currentLevel.id : 0,
+            cube_size: this._cube.size,
+            mode: this._playMode,
+            moves: this._cube.playerMoveCount,
+            elapsed_ms: this._elapsedMs,
+            assisted: this._assistedSolve,
+        });
 
         if (!this._assistedSolve) {
             if (this._playMode === 'level') {
@@ -722,23 +749,13 @@ export class JellyGameController extends Component {
                 ) {
                     this._save.unlockedLevel = this._currentLevel.id + 1;
                 }
-                this._save.coins += this._currentLevel.rewardCoins;
-                if (this._currentLevel.id % 3 === 0) {
-                    PlatformBridge.showInterstitialAd('level_complete');
-                }
             } else if (this._playMode === 'daily') {
                 const today = todayDateKey();
                 if (this._save.dailyCompletedDate !== today) {
                     this._save.dailyCompletedDate = today;
                     this._save.dailyStreak += 1;
                     const rewardInfo = getDailyStreakReward(this._save.dailyStreak);
-                    this._save.coins += rewardInfo.coins;
-                    if (
-                        rewardInfo.unlockSkinId &&
-                        !this._save.unlockedSkins.includes(rewardInfo.unlockSkinId)
-                    ) {
-                        this._save.unlockedSkins.push(rewardInfo.unlockSkinId);
-                    }
+                    this._save.hints += rewardInfo.hints;
                     this._lastDailyRewardLabel = rewardInfo.label;
                 }
             } else if (this._playMode === 'challenge') {
@@ -752,9 +769,6 @@ export class JellyGameController extends Component {
                     this._save.bestRecords[this._challengeSize] = rec;
                 }
                 submitGlobalScore(this._challengeSize, this._save.playerId, this._save.playerName, rec);
-                this._save.coins += this._challengeSize * 8;
-            } else {
-                this._save.coins += 20;
             }
             persistSaveData(this._save);
         }

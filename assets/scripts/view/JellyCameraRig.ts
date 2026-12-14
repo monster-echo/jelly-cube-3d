@@ -1,6 +1,6 @@
 // Jelly Cube 3D — Smooth 360° Unrestricted Quaternion Orbital Camera Rig
 
-import { _decorator, Camera, Component, Quat, Vec3 } from 'cc';
+import { _decorator, Camera, Component, Quat, Vec3, view } from 'cc';
 
 const { ccclass, property } = _decorator;
 
@@ -34,14 +34,19 @@ export class JellyCameraRig extends Component {
     private readonly _qDelta = new Quat();
 
     setCubeSize(size: number): void {
-        this._targetDistance = (4.6 + size * 2.2) * 1.3;
+        // On narrow phones (aspect ~0.46), pull back 1.30x so corners never clip horizontally.
+        // On tablets / iPad (aspect ~0.75+), bring the camera closer (~1.05x) so the 3D cube fills the screen!
+        const vs = view.getVisibleSize();
+        const aspect = vs.width / Math.max(1, vs.height);
+        const aspectScale = aspect >= 0.68 ? 1.04 : aspect >= 0.58 ? 1.15 : 1.3;
+        this._targetDistance = (4.6 + size * 2.2) * aspectScale;
     }
 
     orbitBy(deltaX: number, deltaY: number): void {
         // Rotate around the camera's current local up/right axes so 360° tumbling
         // works smoothly in every direction without ±72° pitch lock or gimbal flip.
         const yawRad = (-deltaX * 0.35 * Math.PI) / 180;
-        const pitchRad = (-deltaY * 0.32 * Math.PI) / 180;
+        const pitchRad = (deltaY * 0.32 * Math.PI) / 180;
 
         Vec3.transformQuat(this._tmpUp, Vec3.UNIT_Y, this._targetRot);
         Quat.fromAxisAngle(this._qDelta, this._tmpUp, yawRad);

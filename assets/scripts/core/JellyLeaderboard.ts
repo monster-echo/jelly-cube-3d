@@ -6,9 +6,9 @@ export const CHALLENGE_SIZES = [3, 4, 5, 9, 10] as const;
 export type ChallengeSize = (typeof CHALLENGE_SIZES)[number];
 
 /**
- * Set this to your deployed Cloudflare Worker URL, e.g.:
- *   https://jelly-cube-3d-leaderboard.<your-subdomain>.workers.dev
- * When empty, the game seamlessly uses the local benchmark leaderboard.
+ * Deployed Cloudflare Worker used by online global rankings. If the endpoint
+ * is unavailable or this value is empty, the game shows no ranking entries;
+ * it must never substitute generated or benchmark players for live results.
  */
 export const CLOUDFLARE_LB_URL = 'https://jelly-cube-3d-leaderboard.rwecho.workers.dev';
 
@@ -27,50 +27,6 @@ export interface ChallengeRecommendation {
     badge: string;
     scrambleSteps: number;
 }
-
-const GLOBAL_BASELINES: Record<ChallengeSize, Array<Omit<LeaderboardEntry, 'rank'>>> = {
-    3: [
-        { name: 'Feliks_Z', region: 'AU', timeMs: 5420, moves: 18 },
-        { name: 'Yiheng_W', region: 'CN', timeMs: 5890, moves: 19 },
-        { name: 'MaxPark', region: 'US', timeMs: 6340, moves: 21 },
-        { name: 'Tymon_K', region: 'PL', timeMs: 7120, moves: 22 },
-        { name: 'Ruihang_X', region: 'CN', timeMs: 8450, moves: 24 },
-        { name: 'Sora_J', region: 'JP', timeMs: 11200, moves: 28 },
-        { name: 'Lucas_M', region: 'FR', timeMs: 15800, moves: 34 },
-        { name: 'Mina_K', region: 'KR', timeMs: 22400, moves: 41 },
-    ],
-    4: [
-        { name: 'MaxPark', region: 'US', timeMs: 18420, moves: 44 },
-        { name: 'Sebastian_W', region: 'DE', timeMs: 20150, moves: 48 },
-        { name: 'Yiheng_W', region: 'CN', timeMs: 23600, moves: 52 },
-        { name: 'Tymon_K', region: 'PL', timeMs: 27800, moves: 56 },
-        { name: 'Aoi_T', region: 'JP', timeMs: 36400, moves: 64 },
-        { name: 'Noah_B', region: 'CA', timeMs: 49500, moves: 72 },
-        { name: 'Chloe_L', region: 'SG', timeMs: 68200, moves: 85 },
-    ],
-    5: [
-        { name: 'MaxPark', region: 'US', timeMs: 36800, moves: 78 },
-        { name: 'Tymon_K', region: 'PL', timeMs: 41200, moves: 82 },
-        { name: 'Nahm_S', region: 'KR', timeMs: 47900, moves: 90 },
-        { name: 'Kevin_H', region: 'US', timeMs: 59300, moves: 102 },
-        { name: 'Yuki_S', region: 'JP', timeMs: 84100, moves: 120 },
-        { name: 'Liam_O', region: 'UK', timeMs: 118500, moves: 145 },
-    ],
-    9: [
-        { name: 'Kevin_H', region: 'US', timeMs: 214000, moves: 260 },
-        { name: 'Anyu_C', region: 'CN', timeMs: 248500, moves: 285 },
-        { name: 'Victor_R', region: 'BR', timeMs: 312000, moves: 320 },
-        { name: 'Haruto_N', region: 'JP', timeMs: 389000, moves: 360 },
-        { name: 'Elena_V', region: 'ES', timeMs: 495000, moves: 410 },
-    ],
-    10: [
-        { name: 'Anyu_C', region: 'CN', timeMs: 286000, moves: 340 },
-        { name: 'Kevin_H', region: 'US', timeMs: 318000, moves: 375 },
-        { name: 'Sora_J', region: 'JP', timeMs: 405000, moves: 430 },
-        { name: 'Marco_T', region: 'IT', timeMs: 512000, moves: 490 },
-        { name: 'Leo_D', region: 'FR', timeMs: 640000, moves: 560 },
-    ],
-};
 
 export function getRecommendedChallenge(unlockedLevel: number): ChallengeRecommendation {
     if (unlockedLevel <= 8) {
@@ -97,28 +53,24 @@ export function scrambleStepsForChallenge(size: ChallengeSize): number {
 }
 
 export function getDailyStreakReward(nextStreak: number): {
-    coins: number;
-    unlockSkinId?: string;
+    hints: number;
     label: string;
 } {
     if (nextStreak >= 7 && nextStreak % 7 === 0) {
         return {
-            coins: 260,
-            unlockSkinId: 'nebula',
-            label: `${nextStreak}-Day Streak! Unlocked Nebula Glow + 260 Sugar`,
+            hints: 5,
+            label: `${nextStreak}-Day Streak! +5 Hints`,
         };
     }
-    if (nextStreak >= 5) return { coins: 180, label: `${nextStreak}-Day Streak! +180 Sugar` };
-    if (nextStreak >= 3) return { coins: 120, label: `${nextStreak}-Day Streak! +120 Sugar` };
-    if (nextStreak === 2) return { coins: 80, label: '2-Day Streak! +80 Sugar' };
-    return { coins: 60, label: 'Daily Solved! +60 Sugar' };
+    if (nextStreak >= 5) return { hints: 3, label: `${nextStreak}-Day Streak! +3 Hints` };
+    if (nextStreak >= 3) return { hints: 2, label: `${nextStreak}-Day Streak! +2 Hints` };
+    if (nextStreak === 2) return { hints: 2, label: '2-Day Streak! +2 Hints' };
+    return { hints: 1, label: 'Daily Solved! +1 Hint' };
 }
 
-export function getCheckInReward(nextStreak: number): { coins: number; label: string } {
-    const table = [30, 40, 50, 60, 80, 90, 120];
-    const idx = Math.min(table.length - 1, Math.max(0, nextStreak - 1));
-    const coins = table[idx];
-    return { coins, label: `Day ${nextStreak} Check-in! +${coins} 🍬` };
+export function getCheckInReward(nextStreak: number): { hints: number; label: string } {
+    const hints = nextStreak >= 5 ? 2 : 1;
+    return { hints, label: `Day ${nextStreak} Check-in! +${hints} Hint${hints > 1 ? 's' : ''}` };
 }
 
 export function formatDurationMs(ms: number): string {
@@ -130,45 +82,23 @@ export function formatDurationMs(ms: number): string {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-export function getGlobalLeaderboard(
-    size: ChallengeSize,
-    playerName: string,
-    playerRecord?: SizeRecord,
-): { entries: LeaderboardEntry[]; playerRank: number | null; beatPercent: number; isLive: boolean } {
-    const list: Array<Omit<LeaderboardEntry, 'rank'>> = GLOBAL_BASELINES[size].map((e) => ({ ...e }));
-
-    if (playerRecord) {
-        list.push({
-            name: `${playerName} (You)`,
-            region: 'CN',
-            timeMs: playerRecord.timeMs,
-            moves: playerRecord.moves,
-            isPlayer: true,
-        });
-    }
-
-    list.sort((a, b) => a.timeMs - b.timeMs || a.moves - b.moves);
-    const entries: LeaderboardEntry[] = list.map((item, idx) => ({ ...item, rank: idx + 1 }));
-
-    const playerEntry = entries.find((e) => e.isPlayer);
-    const playerRank = playerEntry ? playerEntry.rank : null;
-    const beatPercent =
-        playerRank !== null
-            ? Math.max(5, Math.round(((entries.length - playerRank) / Math.max(1, entries.length - 1)) * 99))
-            : 0;
-
-    return { entries, playerRank, beatPercent, isLive: false };
+function unavailableLeaderboard(): {
+    entries: LeaderboardEntry[];
+    playerRank: null;
+    beatPercent: 0;
+    isLive: false;
+} {
+    // Never fill a live leaderboard with invented names, regions or records.
+    return { entries: [], playerRank: null, beatPercent: 0, isLive: false };
 }
 
 /** Fetches live global leaderboard from Cloudflare Worker + D1 when configured. */
 export async function fetchGlobalLeaderboard(
     size: ChallengeSize,
     playerId: string,
-    playerName: string,
-    localRecord?: SizeRecord,
 ): Promise<{ entries: LeaderboardEntry[]; playerRank: number | null; beatPercent: number; isLive: boolean }> {
     if (!CLOUDFLARE_LB_URL) {
-        return getGlobalLeaderboard(size, playerName, localRecord);
+        return unavailableLeaderboard();
     }
     try {
         const res = await fetch(`${CLOUDFLARE_LB_URL}/api/leaderboard?size=${size}`);
@@ -193,7 +123,7 @@ export async function fetchGlobalLeaderboard(
                 : 0;
         return { entries, playerRank, beatPercent, isLive: true };
     } catch {
-        return getGlobalLeaderboard(size, playerName, localRecord);
+        return unavailableLeaderboard();
     }
 }
 

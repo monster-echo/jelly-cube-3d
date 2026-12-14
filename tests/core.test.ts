@@ -17,7 +17,6 @@ import {
     formatDurationMs,
     getCheckInReward,
     getDailyStreakReward,
-    getGlobalLeaderboard,
     getRecommendedChallenge,
 } from '../assets/scripts/core/JellyLeaderboard';
 import { getSkinById, hexToRgbNormalized, JELLY_SKINS } from '../assets/scripts/core/JellySkins';
@@ -108,11 +107,11 @@ assert.equal(getSkinById('crystal').id, 'crystal');
 assert.deepEqual(hexToRgbNormalized('#FF0080').map((v) => Math.round(v * 255)), [255, 0, 128]);
 
 const save = defaultSaveData();
-save.coins = 150;
+save.hints = 8;
 save.unlockedLevel = 5;
 persistSaveData(save);
 const reloaded = loadSaveData();
-assert.equal(reloaded.coins, 150);
+assert.equal(reloaded.hints, 8);
 assert.equal(reloaded.unlockedLevel, 5);
 
 // Suppress unused import warning if invertMove is only used in levels
@@ -124,14 +123,10 @@ assert.equal(getRecommendedChallenge(12).size, 4);
 assert.equal(getRecommendedChallenge(22).size, 5);
 assert.equal(getRecommendedChallenge(28).size, 9);
 assert.equal(getRecommendedChallenge(30).size, 10);
-assert.equal(getDailyStreakReward(7).unlockSkinId, 'nebula');
-assert.equal(getCheckInReward(1).coins, 30);
-assert.equal(getCheckInReward(7).coins, 120);
-assert.equal(defaultSaveData().coins, 120);
+assert.equal(getDailyStreakReward(7).hints, 5);
+assert.equal(getCheckInReward(1).hints, 1);
+assert.equal(getCheckInReward(7).hints, 2);
+assert.equal(defaultSaveData().hints, 3);
 assert.equal(formatDurationMs(65400), '01:05.4');
-
-const lb = getGlobalLeaderboard(9, '测试玩家', { timeMs: 260000, moves: 290, date: '2026-11-20' });
-assert.equal(lb.playerRank, 3);
-assert.ok(lb.beatPercent > 0);
 
 console.log('All JellyCube3D core tests passed!');

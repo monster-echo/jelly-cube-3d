@@ -426,15 +426,23 @@ export class JellyCubeView extends Component {
         });
     }
 
-    /** Visually demonstrates the suggested slice rotation without altering cube state. */
+    /** Visually demonstrates the suggested slice rotation continuously until the player moves. */
     playHintMotion(move: JellyMove): void {
         this._hintAnim = {
             axis: move.axis,
             coordinates: [...move.coordinates],
             sign: move.quarterTurns >= 0 ? 1 : -1,
             elapsed: 0,
-            duration: 1.5,
+            duration: 1.6,
         };
+    }
+
+    clearHintMotion(): void {
+        this._hintAnim = null;
+    }
+
+    hasActiveHint(): boolean {
+        return this._hintAnim !== null;
     }
 
     triggerPoke(worldNormal: Vec3): void {
@@ -476,16 +484,16 @@ export class JellyCubeView extends Component {
         const step = Math.min(dt, 0.033);
 
         if (this._hintAnim) {
-            this._hintAnim.elapsed += step;
-            if (this._hintAnim.elapsed >= this._hintAnim.duration) {
-                this._hintAnim = null;
+            this._hintAnim.elapsed = (this._hintAnim.elapsed + step) % this._hintAnim.duration;
+        }
+        let hintAngleDeg = 0;
+        if (this._hintAnim) {
+            const phase = this._hintAnim.elapsed / this._hintAnim.duration;
+            // Gentle pulse for the first 60% of each cycle, brief pause before repeating
+            if (phase < 0.6) {
+                hintAngleDeg = Math.sin((phase / 0.6) * Math.PI) * 38 * this._hintAnim.sign;
             }
         }
-        const hintAngleDeg = this._hintAnim
-            ? Math.abs(Math.sin((this._hintAnim.elapsed / this._hintAnim.duration) * Math.PI * 2)) *
-              42 *
-              this._hintAnim.sign
-            : 0;
 
         // 1. Update slice turn springs (snappy, bouncy jelly settle)
         const stiffness = 280;
@@ -597,5 +605,30 @@ export class JellyCubeView extends Component {
             node.setPosition(tmpPos);
             node.setRotation(tmpQuat);
         }
+    }
+
+    lateUpdate(): void {
+        // Keep the pedestal plate anchored neatly below the cube in camera space so
+        // 360-degree orbiting never flips the plate in front of the cube's underside.
+        if (!this._plateNode || !this._cube || !this.camera) return;
+        const camRot = this.camera.node.worldRotation;
+        const camUp = new Vec3();
+        const camFwd = new Vec3();
+        Vec3.transformQuat(camUp, Vec3.UNIT_Y, camRot);
+        Vec3.transformQuat(camFwd, new Vec3(0, 0, -1), camRot);
+
+        const dropDist = this._cube.size * CUBIE_STEP * 1.15 + 0.34;
+        const backDist = this._cube.size * 0.32;
+        this._plateNode.setPosition(
+            -camUp.x * dropDist + camFwd.x * backDist,
+            -camUp.y * dropDist + camFwd.y * backDist,
+            -camUp.z * dropDist + camFwd.z * backDist,
+        );
+
+        const tilt = new Quat();
+        const plateRot = new Quat();
+        Quat.fromAxisAngle(tilt, Vec3.UNIT_X, (26 * Math.PI) / 180);
+        Quat.multiply(plateRot, camRot, tilt);
+        this._plateNode.setRotation(plateRot);
     }
 }

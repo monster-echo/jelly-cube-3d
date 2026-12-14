@@ -21,14 +21,13 @@ import {
     ChallengeSize,
     fetchGlobalLeaderboard,
     formatDurationMs,
-    getGlobalLeaderboard,
     getRecommendedChallenge,
 } from '../core/JellyLeaderboard';
 import { computeStars, TOTAL_LEVELS } from '../core/JellyLevels';
-import { JELLY_SKINS, JellySkinCategory } from '../core/JellySkins';
 import { GameUIState, JellyGameController } from './JellyGameController';
 import { PlatformBridge } from '../platform/PlatformBridge';
 import { trace } from '../platform/JellyTrace';
+import { JellyUIAtlas, JellyUIFrameName } from './JellyUIAtlas';
 
 const { ccclass, property } = _decorator;
 
@@ -36,7 +35,6 @@ type ModalKind =
     | 'none'
     | 'pause'
     | 'win'
-    | 'skins'
     | 'levels'
     | 'leaderboard'
     | 'hint'
@@ -89,13 +87,16 @@ export class JellyHUD extends Component {
     private _unsub: (() => void) | null = null;
     private _state: GameUIState | null = null;
     private _modal: ModalKind = 'none';
-    private _skinCat: 'all' | JellySkinCategory = 'all';
     private _lbSize: ChallengeSize = 3;
     private _doubleClaimed = false;
 
     private _homeRoot!: Node;
     private _gameRoot!: Node;
     private _modalRoot!: Node;
+    private _bottomDock!: Node;
+    private _skipReplayBtn!: Node;
+    private _winShowcaseToken = 0;
+    private _winShowcaseActive = false;
     private _toastNode!: Node;
     private _toastLabel!: Label;
     private _toastToken = 0;
@@ -104,12 +105,11 @@ export class JellyHUD extends Component {
     private _rotateBtn: { node: Node; label: Label } | null = null;
     private _rotateOn = false;
 
-    private _homeCoins!: Label;
     private _homePlay!: Label;
     private _homeDaily!: Label;
     private _titleLabel!: Label;
     private _subLabel!: Label;
-    private _coinsLabel!: Label;
+    private _hintBtnLabel: Label | null = null;
 
     // layout scale: design units per CSS pixel
     private _u = 1.85;
@@ -127,17 +127,26 @@ export class JellyHUD extends Component {
         const vs = view.getVisibleSize();
         this._w = Math.max(320, vs.width);
         this._h = Math.max(568, vs.height);
-        // Design units per logical screen point: keeps the web's CSS-pixel
-        // scale on phones and stops the UI from inflating on wide windows.
-        const frame = view.getFrameSize();
-        const dpr = view.getDevicePixelRatio() || 1;
-        const logicalW = Math.max(320, frame.width / Math.max(1, dpr));
-        this._u = this._w / logicalW;
+        // Design units per logical UI point: scale proportionally to screen size
+        // (anchored to 390×760 phone baseline) so iPads scale UP cleanly instead of
+        // shrinking into a narrow column with huge side margins.
+        const vs2 = view.getVisibleSize();
+        const aspect = vs2.width / Math.max(1, vs2.height);
+        if (aspect >= 0.62) {
+            // Tablet / iPad: scale nicely with viewport height so UI fills the screen comfortably
+            this._u = Math.max(this._h / 780, this._w / 560);
+        } else {
+            const frame = view.getFrameSize();
+            const dpr = view.getDevicePixelRatio() || 1;
+            const logicalW = Math.max(320, frame.width / Math.max(1, dpr));
+            this._u = this._w / logicalW;
+        }
         // false: the default symmetric rect mirrors the larger of top/bottom
         // onto the other edge, which would push the dock down for a notch.
         const safe = sys.getSafeAreaRect(false);
         this._insetTop = Math.max(0, this._h - safe.y - safe.height);
         this._insetBottom = Math.max(0, safe.y);
+        JellyUIAtlas.preload();
         this._buildLayout();
         // controller is assigned right after addComponent, so subscribe in
         // start (subscribe also pushes the current state immediately).
@@ -160,11 +169,49 @@ export class JellyHUD extends Component {
     private _onStateChanged(state: GameUIState): void {
         const wasSolved = this._state?.solved ?? false;
         this._state = state;
-        if (state.solved && !wasSolved) {
+        if (!state.solved) {
+            this._winShowcaseToken++;
+            this._winShowcaseActive = false;
+        } else if (state.solved && !wasSolved) {
             this._doubleClaimed = false;
-            this._modal = 'win';
+            this._modal = 'none';
+            this._startWinShowcase(state);
         }
         this._refreshHUD();
+    }
+
+    private _startWinShowcase(state: GameUIState): void {
+        const token = ++this._winShowcaseToken;
+        this._winShowcaseActive = true;
+        this._flashToast('Solved!');
+        const finish = () => {
+            if (token !== this._winShowcaseToken) return;
+            this._winShowcaseActive = false;
+            this._modal = 'win';
+            this._refreshHUD();
+            this._rebuildModal();
+        };
+
+        // Let the player admire the solved cube first, then auto-replay with a Skip button.
+        if (!state.assistedSolve && state.lastPlayerMoveCount > 0) {
+            this.scheduleOnce(() => {
+                if (token !== this._winShowcaseToken || !this._winShowcaseActive) return;
+                this.controller?.replayLastSolve(finish);
+            }, 0.85);
+        } else {
+            this.scheduleOnce(finish, 0.85);
+        }
+    }
+
+    private _skipWinShowcase(): void {
+        this._winShowcaseToken++;
+        this._winShowcaseActive = false;
+        if (this._state?.replaying) {
+            this.controller?.skipReplay();
+        }
+        this._modal = 'win';
+        this._refreshHUD();
+        this._rebuildModal();
     }
 
     // ------------------------------------------------------------ primitives
@@ -184,32 +231,17 @@ export class JellyHUD extends Component {
         r: number,
         top: string,
         bottom?: string,
-        shadow = false,
+        _shadow = false,
     ): Node {
         const n = this._uNode(parent, name, w, h);
         const u = this._u;
-        if (shadow) {
-            for (let i = 3; i >= 1; i--) {
-                const pad = i * 2.5 * u;
-                const sh = this._uNode(n, 'Sh', w + pad * 2, h + pad * 2);
-                const sg = sh.addComponent(Graphics);
-                const draw = {
-                    x: -(w + pad * 2) / 2,
-                    y: -(h + pad * 2) / 2 - 3 * u,
-                    w: w + pad * 2,
-                    h: h + pad * 2,
-                    r: r + pad,
-                    color: '#48225c',
-                    alpha: 7,
-                };
-                sg.fillColor = hex(draw.color, draw.alpha);
-                sg.roundRect(draw.x, draw.y, draw.w, draw.h, draw.r);
-                sg.fill();
-                (sh as unknown as { __draw?: typeof draw }).__draw = draw;
-            }
+        const resolved = JellyUIAtlas.resolveSurfaceFrame(w, h, r, top, u);
+        const fillNode = this._uNode(n, 'Fill', w, h);
+        if (resolved) {
+            // Pure Sprite Sheet 3D jelly surface (no flat CSS Graphics box or fake shadows).
+            JellyUIAtlas.bindSurface(fillNode, resolved.frame, resolved.sliced);
+            return n;
         }
-        // CSS gradients are approximated with their mid tone; the palette and
-        // radii stay identical to web/style.css.
         let fill = top;
         if (bottom && bottom !== top) {
             const a = parseHex(top);
@@ -218,9 +250,6 @@ export class JellyHUD extends Component {
                 .map((i) => Math.round((a[i] + b[i]) / 2).toString(16).padStart(2, '0'))
                 .join('')}`;
         }
-        // Fill lives on its own child so the shadow siblings stay behind it
-        // and labels added by callers stay on top.
-        const fillNode = this._uNode(n, 'Fill', w, h);
         const g = fillNode.addComponent(Graphics);
         const draw = { x: -w / 2, y: -h / 2, w, h, r, color: fill, alpha: 255 };
         g.fillColor = hex(draw.color, draw.alpha);
@@ -238,7 +267,7 @@ export class JellyHUD extends Component {
             const node = stack.pop()!;
             const draw = (node as unknown as { __draw?: { x: number; y: number; w: number; h: number; r: number; color: string; alpha: number } }).__draw;
             const gfx = node.getComponent(Graphics);
-            if (draw && gfx) {
+            if (draw && gfx && gfx.enabled) {
                 gfx.clear();
                 gfx.fillColor = hex(draw.color, draw.alpha);
                 gfx.roundRect(draw.x, draw.y, draw.w, draw.h, draw.r);
@@ -313,24 +342,45 @@ export class JellyHUD extends Component {
         textColor: Color,
         fontSize: number,
         onClick: () => void,
-        opts: { gradientTo?: string; bold?: boolean; shadow?: boolean } = {},
+        opts: { gradientTo?: string; bold?: boolean; shadow?: boolean; icon?: JellyUIFrameName; iconSize?: number } = {},
     ): { node: Node; label: Label } {
         const node = this._surface(parent, name, w, h, r, fill, opts.gradientTo, opts.shadow);
+        const u = this._u;
+        let labelX = 0;
+        let labelW = w - 12 * u;
+        if (opts.icon) {
+            const iconSz = (opts.iconSize ?? Math.min((h / u) * 0.54, 22)) * u;
+            if (!text) {
+                JellyUIAtlas.mountIcon(node, opts.icon, iconSz, iconSz, 0, 1 * u);
+            } else {
+                const padL = Math.max(10 * u, iconSz * 0.52);
+                JellyUIAtlas.mountIcon(node, opts.icon, iconSz, iconSz, -w / 2 + padL + iconSz * 0.42, 1 * u);
+                labelX = iconSz * 0.56;
+                labelW = Math.max(24 * u, w - iconSz - 24 * u);
+            }
+        }
         const label = this._label(
             node,
             text,
             fontSize,
             textColor,
-            w - 12 * this._u,
+            labelW,
             h,
             opts.bold ?? true,
         );
+        label.node.setPosition(labelX, 1 * u, 0);
+        if (textColor.r > 230 && textColor.g > 230 && textColor.b > 230) {
+            label.enableShadow = true;
+            label.shadowColor = hex('#2c1048', 110);
+            label.shadowOffset.set(0, -1.2 * u);
+            label.shadowBlur = 1.5 * u;
+        }
         // Single-line button captions shrink instead of wrapping.
         label.enableWrapText = false;
         label.overflow = Label.Overflow.SHRINK;
         const btn = node.addComponent(Button);
         btn.transition = Button.Transition.SCALE;
-        btn.zoomScale = 0.95;
+        btn.zoomScale = 0.94;
         node.on(Button.EventType.CLICK, onClick, this);
         return { node, label };
     }
@@ -343,28 +393,23 @@ export class JellyHUD extends Component {
         this._buildHome();
         this._buildGameHud();
 
-        this._toastNode = this._uNode(this.node, 'Toast', this._w, 30 * this._u);
-        this._toastNode.setPosition(0, this._h / 2 - this._insetTop - 116 * this._u, 0);
-        const toastBg = this._surface(
-            this._toastNode,
-            'ToastBg',
-            240 * this._u,
-            30 * this._u,
-            15 * this._u,
-            '#ffffff',
-            undefined,
-            true,
-        );
-        toastBg.setPosition(0, 0, 0);
+        this._toastNode = this._uNode(this.node, 'Toast', 260 * this._u, 26 * this._u);
+        this._toastNode.setPosition(0, this._h / 2 - this._insetTop - 86 * this._u, 0);
+        // Clean borderless floating text toast (crisp purple + soft white outline — zero box clutter)
         this._toastLabel = this._label(
-            toastBg,
+            this._toastNode,
             '',
             13,
-            hex(C.ink2),
-            230 * this._u,
-            30 * this._u,
+            hex(C.purple),
+            260 * this._u,
+            26 * this._u,
+            true,
+            'center',
             true,
         );
+        this._toastLabel.enableOutline = true;
+        this._toastLabel.outlineColor = hex(C.white);
+        this._toastLabel.outlineWidth = Math.max(1, Math.round(1.8 * this._u));
         this._toastNode.active = false;
 
         this._modalRoot = this._uNode(this.node, 'ModalRoot', this._w, this._h);
@@ -376,135 +421,77 @@ export class JellyHUD extends Component {
         const H = this._h;
         const insetTop = this._insetTop;
         const insetBottom = this._insetBottom;
-        const cardW = Math.min(W * 0.94, 420 * u);
+        const cardW = Math.min(W * 0.92, 520 * u);
         const topW = cardW;
         const left = -topW / 2;
         const right = topW / 2;
 
-        // top row: badge + coins
+        // top row: menu button (clean, uncluttered home header)
         const menuBtn = this._button(
             this._homeRoot,
             'HomeMenu',
             104 * u,
-            36 * u,
-            18 * u,
+            38 * u,
+            19 * u,
             '#ffffff',
             '☰ Menu',
             hex(C.purple),
             13,
             () => this._open('menu'),
-            { shadow: true },
         );
         menuBtn.node.setPosition(left + 52 * u, H / 2 - insetTop - 38 * u, 0);
 
-        const coins = this._button(
+        // Hero: 3D glossy jelly game logo directly from the Flow Sprite Sheet
+        const logoW = Math.min(cardW * 0.72, 235 * u);
+        const logoH = 124 * u;
+        JellyUIAtlas.mountIcon(
             this._homeRoot,
-            'HomeCoins',
-            92 * u,
-            40 * u,
-            20 * u,
-            C.gold,
-            '🍬 120',
-            hex(C.goldInk),
-            14,
-            () => this._open('skins'),
-        );
-        coins.node.setPosition(right - 46 * u, H / 2 - insetTop - 40 * u, 0);
-        this._homeCoins = coins.label;
-
-        // hero: outlined candy-white title + purple pill tagline
-        const logo = this._label(
-            this._homeRoot,
-            'Jelly Cube 3D',
-            34,
-            hex(C.white),
-            cardW,
-            50 * u,
-            true,
-            'center',
-            true,
-        );
-        logo.enableOutline = true;
-        logo.outlineColor = hex('#5c2498');
-        logo.outlineWidth = Math.max(2, Math.round(3.5 * u));
-        logo.enableShadow = true;
-        logo.shadowColor = hex('#401570', 110);
-        logo.shadowOffset.set(0, -2.5 * u);
-        logo.shadowBlur = 3 * u;
-        logo.node.setPosition(0, H / 2 - insetTop - 86 * u, 0);
-
-        const tagPillW = Math.min(cardW * 0.84, 290 * u);
-        const tagPill = this._surface(
-            this._homeRoot,
-            'TaglinePill',
-            tagPillW,
-            28 * u,
-            14 * u,
-            '#8b4cf6',
-            '#b06dff',
-            true,
-        );
-        tagPill.setPosition(0, H / 2 - insetTop - 122 * u, 0);
-        this._label(
-            tagPill,
-            '✨ A jelly-sweet cube puzzle ✨',
-            12.5,
-            hex(C.white),
-            tagPillW - 14 * u,
-            28 * u,
-            true,
-            'center',
-            true,
+            'logo_title',
+            logoW,
+            logoH,
+            0,
+            H / 2 - insetTop - 118 * u,
         );
 
-        // actions card
-        const cardH = 126 * u;
-        const bannerPad = PlatformBridge.isNativeMobile ? 50 * u : 0;
-        const cardY = -H / 2 + Math.max(26 * u, insetBottom + 8 * u) + bannerPad + cardH / 2;
-        const card = this._surface(
-            this._homeRoot,
-            'HomeActions',
-            cardW,
-            cardH,
-            26 * u,
-            '#ffffff',
-            undefined,
-            true,
-        );
+        // Floating action buttons (no heavy tray box — keeps the 3D jelly cube airy & modern)
+        const cardH = 114 * u;
+        const cardY = -H / 2 + Math.max(26 * u, insetBottom + 16 * u) + cardH / 2;
+        const card = this._uNode(this._homeRoot, 'HomeActions', cardW, cardH);
         card.setPosition(0, cardY, 0);
 
-        const innerW = cardW - 28 * u;
-        const top = cardH / 2 - 14 * u;
+        const innerW = Math.min(cardW * 0.94, 420 * u);
+        const top = cardH / 2;
         const cta = this._button(
             card,
             'HomePlay',
             innerW,
-            48 * u,
-            18 * u,
+            56 * u,
+            28 * u,
             C.purple,
-            '▶ Play Level 1',
+            'Play Level 1',
             hex(C.white),
-            16,
+            17,
             () => this.controller?.startLevel(this._state?.unlockedLevel ?? 1),
-            { gradientTo: C.purple2, bold: true, shadow: true },
+            { gradientTo: C.purple2, bold: true, icon: 'icon_play', iconSize: 25 },
         );
-        cta.node.setPosition(0, top - 24 * u, 0);
+        cta.node.setPosition(0, top - 28 * u, 0);
         this._homePlay = cta.label;
 
-        const row2Y = top - 48 * u - 10 * u - 20 * u;
-        const gap2 = 8 * u;
+        const row2Y = top - 56 * u - 12 * u - 23 * u;
+        const gap2 = 12 * u;
         const w2 = (innerW - gap2) / 2;
         const daily = this._button(
             card,
             'HomeDaily',
             w2,
-            40 * u,
-            14 * u,
-            C.card,
-            '📅 Daily (0d streak)',
+            46 * u,
+            23 * u,
+            '#ffffff',
+            'Daily (0d)',
             hex(C.dark),
-            13,
+            13.5,
             () => this.controller?.startDailyChallenge(),
+            { icon: 'icon_calendar', iconSize: 22 },
         );
         daily.node.setPosition(-(w2 + gap2) / 2, row2Y, 0);
         this._homeDaily = daily.label;
@@ -513,13 +500,14 @@ export class JellyHUD extends Component {
             card,
             'HomeRanks',
             w2,
-            40 * u,
-            14 * u,
-            C.card,
-            '🏆 Global Ranks',
+            46 * u,
+            23 * u,
+            '#ffffff',
+            'Global Ranks',
             hex(C.dark),
-            13,
+            13.5,
             () => this._open('leaderboard'),
+            { icon: 'icon_trophy', iconSize: 22 },
         ).node.setPosition((w2 + gap2) / 2, row2Y, 0);
 
     }
@@ -529,172 +517,164 @@ export class JellyHUD extends Component {
         const W = this._w;
         const H = this._h;
         const topY = H / 2 - this._insetTop - 36 * u;
-        const barW = Math.min(W * 0.94, 440 * u);
+        const barW = Math.min(W * 0.90, 520 * u);
         const barLeft = -barW / 2;
         const barRight = barW / 2;
 
-        // Relative widths keep the four pills from colliding on narrow
-        // screens; the middle pill absorbs whatever space is left.
-        const margin = barW * 0.025;
-        const barGap = barW * 0.014;
-        const levelW = barW * 0.30;
-        const coinsW = barW * 0.21;
-        const pauseW = 40 * u;
-        const levelX = barLeft + margin + levelW / 2;
-        const pauseX = barRight - margin - pauseW / 2;
-        const coinsX = pauseX - pauseW / 2 - barGap - coinsW / 2;
-        const rotateW = 40 * u;
-        const rotateX = coinsX - coinsW / 2 - barGap - rotateW / 2;
-        const lvl = this._button(
-            this._gameRoot,
-            'LevelPill',
-            levelW,
-            40 * u,
-            20 * u,
-            '#ffffff',
-            'Level 1  ▾',
-            hex(C.ink),
-            13,
-            () => this._open('levels'),
-            { shadow: true },
-        );
-        lvl.node.setPosition(levelX, topY, 0);
-        this._titleLabel = lvl.label;
-
-        const coins = this._button(
-            this._gameRoot,
-            'CoinsPill',
-            coinsW,
-            40 * u,
-            20 * u,
-            C.gold,
-            '🍬 120',
-            hex(C.goldInk),
-            13,
-            () => this._open('skins'),
-            { shadow: true },
-        );
-        coins.node.setPosition(coinsX, topY, 0);
-        this._coinsLabel = coins.label;
-
-        const rotate = this._button(
-            this._gameRoot,
-            'RotateBtn',
-            rotateW,
-            40 * u,
-            20 * u,
-            '#ffffff',
-            '⟳',
-            hex(C.ink),
-            18,
-            () => this._toggleRotate(),
-            { shadow: true },
-        );
-        rotate.node.setPosition(rotateX, topY, 0);
-        this._rotateBtn = rotate;
+        // Clean symmetric top bar: Pause (left) — Level pill (center) — Rotate (right)
+        const circleSz = 44 * u;
+        const pauseX = barLeft + circleSz / 2;
+        const rotateX = barRight - circleSz / 2;
+        const levelW = Math.min(164 * u, barW - circleSz * 2 - 28 * u);
 
         this._button(
             this._gameRoot,
             'PauseBtn',
-            pauseW,
-            40 * u,
-            20 * u,
+            circleSz,
+            circleSz,
+            circleSz / 2,
             '#ffffff',
-            '❚❚',
+            '',
             hex(C.ink),
             12,
             () => {
                 this.controller?.setPaused(true);
                 this._open('pause');
             },
-            { shadow: true },
+            { icon: 'icon_pause', iconSize: 21 },
         ).node.setPosition(pauseX, topY, 0);
 
-        // Move count + timer on a second row, so the bar stays uncluttered.
-        const movesW = Math.min(190 * u, barW * 0.52);
-        const moves = this._surface(
-            this._gameRoot,
-            'MovesPill',
-            movesW,
-            30 * u,
-            15 * u,
-            '#ffffff',
-            undefined,
-            true,
-        );
-        moves.setPosition(0, topY - 44 * u, 0);
-        this._subLabel = this._label(
-            moves,
-            '0/1 · 00:00.0',
-            12,
-            hex(C.ink2),
-            movesW - 8 * u,
-            30 * u,
+        const lvlNode = this._uNode(this._gameRoot, 'LevelPill', levelW, 28 * u);
+        lvlNode.setPosition(0, topY + 6 * u, 0);
+        this._titleLabel = this._label(
+            lvlNode,
+            'Level 1',
+            18,
+            hex(C.ink),
+            levelW,
+            28 * u,
             true,
             'center',
             true,
         );
+        const lvlBtn = lvlNode.addComponent(Button);
+        lvlBtn.transition = Button.Transition.SCALE;
+        lvlBtn.zoomScale = 0.94;
+        lvlNode.on(Button.EventType.CLICK, () => this._open('levels'), this);
 
-        const dockW = Math.min(W * 0.94, 440 * u);
-        const dockH = 54 * u;
-        const dock = this._surface(
+        const rotate = this._button(
             this._gameRoot,
-            'BottomDock',
-            dockW,
-            dockH,
-            22 * u,
+            'RotateBtn',
+            circleSz,
+            circleSz,
+            circleSz / 2,
             '#ffffff',
-            undefined,
+            '',
+            hex(C.ink),
+            18,
+            () => this._toggleRotate(),
+            { icon: 'icon_rotate', iconSize: 23 },
+        );
+        rotate.node.setPosition(rotateX, topY, 0);
+        this._rotateBtn = rotate;
+
+        // Subtle borderless move/timer readout tucked cleanly under the center title
+        this._subLabel = this._label(
+            this._gameRoot,
+            '0/1 · 00:00.0',
+            12,
+            hex(C.ink2),
+            200 * u,
+            20 * u,
+            true,
+            'center',
             true,
         );
+        this._subLabel.node.setPosition(0, topY - 15 * u, 0);
+
+        // Floating 3D jelly action buttons directly at bottom (no heavy outer tray box)
+        const dockW = Math.min(W * 0.90, 480 * u);
+        const dockH = 48 * u;
+        const dock = this._uNode(this._gameRoot, 'BottomDock', dockW, dockH);
         dock.setPosition(
             0,
-            -H / 2 + Math.max(20 * u, this._insetBottom + 8 * u) + dockH / 2,
+            -H / 2 + Math.max(24 * u, this._insetBottom + 14 * u) + dockH / 2,
             0,
         );
+        this._bottomDock = dock;
 
-        const gap = 8 * u;
-        const innerW = dockW - 16 * u;
-        const w1 = (innerW - gap * 2) / 3.25;
-        const w3 = w1 * 1.25;
+        // Floating Skip Replay pill shown during post-solve admiration & auto-replay
+        const skipBtn = this._button(
+            this._gameRoot,
+            'SkipReplayBtn',
+            160 * u,
+            46 * u,
+            23 * u,
+            '#ffffff',
+            'Skip',
+            hex(C.purple),
+            15,
+            () => this._skipWinShowcase(),
+            { icon: 'icon_play', iconSize: 18 },
+        );
+        skipBtn.node.setPosition(
+            0,
+            -H / 2 + Math.max(24 * u, this._insetBottom + 14 * u) + 23 * u,
+            0,
+        );
+        skipBtn.node.active = false;
+        this._skipReplayBtn = skipBtn.node;
+
+        const gap = 10 * u;
+        const w1 = (dockW - gap * 2) / 3.15;
+        const w3 = w1 * 1.15;
         this._button(
             dock,
             'UndoBtn',
             w1,
-            38 * u,
-            19 * u,
-            '#f3ebfa',
-            '↶ Undo',
-            hex(C.dark),
-            13,
+            dockH,
+            dockH / 2,
+            '#ffffff',
+            'Undo',
+            hex(C.purple),
+            13.5,
             () => this.controller?.undoMove(),
-        ).node.setPosition(-(innerW / 2) + w1 / 2, 0, 0);
-        this._button(
+            { icon: 'icon_undo', iconSize: 21 },
+        ).node.setPosition(-(dockW / 2) + w1 / 2, 0, 0);
+        const hintBtn = this._button(
             dock,
             'HintBtn',
             w1,
-            38 * u,
-            19 * u,
+            dockH,
+            dockH / 2,
             '#ff3e78',
-            '💡 Hint',
+            'Hint',
             hex(C.white),
-            13,
-            () => this._open('hint'),
-            { shadow: true },
-        ).node.setPosition(-(innerW / 2) + w1 + gap + w1 / 2, 0, 0);
+            13.5,
+            () => {
+                if ((this._state?.hints ?? 0) > 0 || this.controller?.cubeView?.hasActiveHint()) {
+                    void this.controller?.triggerHint('stock');
+                } else {
+                    this._open('hint');
+                }
+            },
+            { icon: 'icon_hint', iconSize: 21 },
+        );
+        hintBtn.node.setPosition(-(dockW / 2) + w1 + gap + w1 / 2, 0, 0);
+        this._hintBtnLabel = hintBtn.label;
         this._button(
             dock,
             'TutorialBtn',
             w3,
-            38 * u,
-            19 * u,
+            dockH,
+            dockH / 2,
             '#ff9a18',
-            '🎬 Tutorial',
+            'Tutorial',
             hex(C.white),
-            13,
+            13.5,
             () => this._open('tutorial'),
-            { shadow: true },
-        ).node.setPosition(innerW / 2 - w3 / 2, 0, 0);
+            { icon: 'icon_tutorial', iconSize: 21 },
+        ).node.setPosition(dockW / 2 - w3 / 2, 0, 0);
     }
 
     // ------------------------------------------------------------------ state
@@ -722,21 +702,25 @@ export class JellyHUD extends Component {
             this._paintRotateButton();
         }
         this._lastOnHome = s.onHome;
-        this._homeCoins.string = `🍬 ${s.coins}`;
-        this._homePlay.string = `▶ Play Level ${s.unlockedLevel}`;
-        this._homeDaily.string = `📅 Daily (${s.dailyStreak}d streak)`;
+        this._homePlay.string = `Play Level ${s.unlockedLevel}`;
+        this._homeDaily.string = `Daily (${s.dailyStreak}d)`;
 
         if (s.playMode === 'level' && s.level) {
-            this._titleLabel.string = `Level ${s.level.id}  ▾`;
+            this._titleLabel.string = `Level ${s.level.id}`;
         } else if (s.playMode === 'daily') {
-            this._titleLabel.string = 'Daily  ▾';
+            this._titleLabel.string = 'Daily';
         } else if (s.playMode === 'challenge') {
-            this._titleLabel.string = `${s.challengeSize}×${s.challengeSize}  ▾`;
+            this._titleLabel.string = `${s.challengeSize}×${s.challengeSize}`;
         } else {
-            this._titleLabel.string = `Free ${s.freeSize}×${s.freeSize}  ▾`;
+            this._titleLabel.string = `Free ${s.freeSize}×${s.freeSize}`;
         }
         this._setSubLabel(s, formatDurationMs(s.elapsedMs));
-        this._coinsLabel.string = `🍬 ${s.coins}`;
+        if (this._hintBtnLabel) {
+            this._hintBtnLabel.string = s.hints > 0 ? `Hint (${s.hints})` : 'Hint';
+        }
+        const showingShowcase = !s.onHome && (this._winShowcaseActive || s.replaying);
+        if (this._bottomDock) this._bottomDock.active = !showingShowcase;
+        if (this._skipReplayBtn) this._skipReplayBtn.active = showingShowcase;
 
         this._syncBanner();
 
@@ -757,7 +741,9 @@ export class JellyHUD extends Component {
         this._rotateOn = !this._rotateOn;
         if (this.controller) this.controller.rotateMode = this._rotateOn;
         this._paintRotateButton();
-        this._flashToast(this._rotateOn ? 'Rotate mode — drag to look' : 'Play mode');
+        if (this._rotateOn) {
+            this._flashToast('Drag to rotate view');
+        }
     }
 
     private _paintRotateButton(): void {
@@ -771,11 +757,24 @@ export class JellyHUD extends Component {
             draw.color = this._rotateOn ? C.purple : '#ffffff';
             this._redrawGraphics(btn.node);
         }
+        if (fill) {
+            JellyUIAtlas.bindSurface(
+                fill,
+                this._rotateOn ? 'btn_circle_purple' : 'btn_circle_white',
+                false,
+            );
+        }
         btn.label.color = this._rotateOn ? hex(C.white) : hex(C.ink);
     }
 
     private _flashToast(text: string): void {
         this._toastLabel.string = text;
+        const onHome = this._state?.onHome ?? true;
+        this._toastNode.setPosition(
+            0,
+            this._h / 2 - this._insetTop - (onHome ? 188 : 88) * this._u,
+            0,
+        );
         this._toastNode.active = true;
         const token = ++this._toastToken;
         this.scheduleOnce(() => {
@@ -784,13 +783,10 @@ export class JellyHUD extends Component {
     }
 
     private _syncBanner(): void {
-        // Banner only on the home screen and never under a modal.
-        const onHome = this._state?.onHome ?? true;
-        const visible = onHome && this._modal === 'none';
-        if (visible !== this._bannerVisible) {
-            this._bannerVisible = visible;
-            trace(`banner:${visible ? 1 : 0}`);
-            PlatformBridge.setBannerVisible(visible);
+        // Banner ads removed (rewarded video only): keep banner permanently hidden.
+        if (this._bannerVisible) {
+            this._bannerVisible = false;
+            PlatformBridge.setBannerVisible(false);
         }
     }
 
@@ -837,9 +833,6 @@ export class JellyHUD extends Component {
                 break;
             case 'win':
                 this._buildWin();
-                break;
-            case 'skins':
-                this._buildSkins();
                 break;
             case 'leaderboard':
                 this._buildLeaderboard();
@@ -981,19 +974,23 @@ export class JellyHUD extends Component {
 
     private _buildMenu(): void {
         this._mbTitle('Menu');
-        this._mbButton('🍮 Skins', 'primary', () => this._open('skins'));
-        this._mbButton('📤 Share +15 🍬', 'secondary', () => {
+        this._mbButton('Share (+1 Hint)', 'primary', () => {
             this._close();
-            this.controller?.shareForSugar();
+            void this.controller?.shareForHints();
         });
-        this._mbButton('⭐ Rate', 'secondary', () => {
+        this._mbButton('Rate', 'secondary', () => {
             this._close();
             this.controller?.rateApp();
         });
-        this._mbButton('🎬 +30 🍬', 'gold', () => {
-            this._close();
-            this.controller?.claimFreeSugarAd();
-        });
+        if (
+            sys.isNative &&
+            (sys.os === sys.OS.IOS || sys.os === sys.OS.ANDROID) &&
+            PlatformBridge.isAdPrivacyOptionsRequired()
+        ) {
+            this._mbButton('Ad Privacy Choices', 'secondary', () => {
+                PlatformBridge.showAdPrivacyOptions();
+            });
+        }
         this._mbButton('Privacy & Terms', 'secondary', () => sys.openURL(PRIVACY_URL));
         this._mbButton('Close', 'secondary', () => this._close());
     }
@@ -1006,7 +1003,6 @@ export class JellyHUD extends Component {
         }
         if (
             kind === 'menu' ||
-            kind === 'skins' ||
             kind === 'levels' ||
             kind === 'leaderboard' ||
             kind === 'pause' ||
@@ -1038,40 +1034,21 @@ export class JellyHUD extends Component {
     }
 
     private _buildHint(): void {
-        const s = this._state!;
-        this._mbTitle('💡 Need a Hint?');
-        this._mbText('Highlights the next slice & rotation direction without hurting your score.', 14, '#664e76', 48);
-        if (s.coins >= 20) {
-            this._mbButton('Use 20 🍬 (Instant)', 'primary', () => {
-                this._close();
-                this.controller?.triggerHint(true);
-            });
-        }
-        this._mbButton('Watch Ad (Free Hint)', 'gold', () => {
+        this._mbTitle('Hints');
+        this._mbText('Highlights the next slice.', 13, '#664e76', 24);
+        this._mbButton('Watch Ad (+5 Hints)', 'gold', () => {
             this._close();
-            this.controller?.triggerHint(false);
+            void this.controller?.triggerHint('ad');
         });
         this._mbButton('Cancel', 'secondary', () => this._close());
     }
 
     private _buildTutorial(): void {
-        const s = this._state!;
-        this._mbTitle('🎬 Solve Tutorial');
-        this._mbText(
-            'Step-by-step solve tutorial.\nTutorial runs do not count toward stars or global rankings.',
-            14,
-            '#664e76',
-            48,
-        );
-        if (s.coins >= 60) {
-            this._mbButton('Use 60 🍬 (Instant)', 'primary', () => {
-                this._close();
-                this.controller?.triggerTutorial(true);
-            });
-        }
-        this._mbButton('Watch Ad (Free Tutorial)', 'gold', () => {
+        this._mbTitle('Auto Solve');
+        this._mbText('Step-by-step demo (unranked).', 13, '#664e76', 24);
+        this._mbButton('Watch Ad', 'gold', () => {
             this._close();
-            this.controller?.triggerTutorial(false);
+            void this.controller?.triggerTutorial();
         });
         this._mbButton('Cancel', 'secondary', () => this._close());
     }
@@ -1100,62 +1077,52 @@ export class JellyHUD extends Component {
 
         const stars = s.playMode === 'level' && s.level ? computeStars(s.moves, s.level) : 3;
         this._mbTitle('Jelly Solved!');
-        const starsNode = this._uNode(this._mb!.card, 'Stars', this._mb!.w - 40 * u, 48 * u);
-        const starsLbl = this._label(
-            starsNode,
-            '★'.repeat(stars) + '☆'.repeat(3 - stars),
-            36,
-            hex('#ffb218'),
-            this._mb!.w - 40 * u,
-            48 * u,
-            true,
-        );
-        starsLbl.node.setPosition(0, 0, 0);
-        this._mbAdd(starsNode, 48 * u, 6);
+        const starsNode = this._uNode(this._mb!.card, 'Stars', this._mb!.w - 40 * u, 52 * u);
+        const starSpacing = 54 * u;
+        for (let i = 0; i < 3; i++) {
+            const earned = i < stars;
+            const sz = i === 1 ? 50 * u : 42 * u;
+            const yOff = i === 1 ? 4 * u : -2 * u;
+            JellyUIAtlas.mountIcon(
+                starsNode,
+                'icon_star',
+                sz,
+                sz,
+                (i - 1) * starSpacing,
+                yOff,
+                earned ? Color.WHITE : new Color(180, 170, 200, 110),
+            );
+        }
+        this._mbAdd(starsNode, 52 * u, 8);
 
         if (s.playMode === 'challenge') {
-            const lb = getGlobalLeaderboard(
-                s.challengeSize,
-                s.playerName,
-                s.bestRecords[s.challengeSize],
-            );
+            const best = s.bestRecords[s.challengeSize];
             this._mbText(
-                `🏆 ${s.challengeSize}×${s.challengeSize} Global Rank #${lb.playerRank}`,
+                best
+                    ? `Personal best on this device: ${formatDurationMs(best.timeMs)} · ${best.moves} moves`
+                    : 'Challenge result saved on this device.',
                 14,
                 C.purple,
-                24,
+                34,
             );
-        } else if (s.playMode === 'daily' && s.lastDailyRewardLabel) {
-            this._mbText(`🔥 ${s.lastDailyRewardLabel}`, 14, C.purple, 24);
+        } else if (s.lastDailyRewardLabel) {
+            this._mbText(s.lastDailyRewardLabel, 14, C.purple, 24);
         }
 
-        const reward =
-            s.playMode === 'challenge'
-                ? s.challengeSize * 8
-                : s.playMode === 'free'
-                  ? 20
-                  : (s.level?.rewardCoins ?? 20);
         this._mbText(
-            `Time: ${formatDurationMs(s.elapsedMs)} · ${s.moves} moves · +${reward} 🍬`,
+            `Time: ${formatDurationMs(s.elapsedMs)} · ${s.moves} moves`,
             14,
             '#664e76',
             24,
         );
 
         if (s.lastPlayerMoveCount > 0) {
-            this._mbButton(`🎬 Watch Replay (${s.lastPlayerMoveCount} moves)`, 'secondary', () => {
+            this._mbButton(`Watch Replay (${s.lastPlayerMoveCount} moves)`, 'secondary', () => {
                 this._close();
                 this.controller?.replayLastSolve(() => {
                     this._modal = 'win';
                     this._rebuildModal();
                 });
-            });
-        }
-        if (!this._doubleClaimed) {
-            this._mbButton(`Watch Ad for 2× Sugar (+${reward})`, 'gold', async () => {
-                this._doubleClaimed = true;
-                await this.controller?.claimDoubleRewardWithAd();
-                this._rebuildModal();
             });
         }
         if (s.playMode === 'challenge') {
@@ -1175,139 +1142,11 @@ export class JellyHUD extends Component {
         );
     }
 
-    private _buildSkins(): void {
-        const s = this._state!;
-        const u = this._u;
-        const mb = this._mb!;
-        this._mbHeader('Jelly Boutique', this._closeButton());
-
-        // category tabs
-        const cats: Array<{ id: 'all' | JellySkinCategory; label: string }> = [
-            { id: 'all', label: `All (${JELLY_SKINS.length})` },
-            { id: 'jelly', label: 'Jelly' },
-            { id: 'art', label: 'AI Art' },
-            { id: 'fx', label: 'FX' },
-        ];
-        const tabsW = mb.w - 40 * u;
-        const tabW = (tabsW - 3 * 6 * u) / 4;
-        const tabs = this._uNode(mb.card, 'Tabs', tabsW, 30 * u);
-        cats.forEach((c, i) => {
-            const active = this._skinCat === c.id;
-            const b = this._button(
-                tabs,
-                `Cat_${c.id}`,
-                tabW,
-                30 * u,
-                12 * u,
-                active ? C.purple : '#f0e8f8',
-                c.label,
-                active ? hex(C.white) : hex(C.dark),
-                13,
-                () => {
-                    this._skinCat = c.id;
-                    this._rebuildModal();
-                },
-            );
-            b.node.setPosition(-tabsW / 2 + tabW / 2 + i * (tabW + 6 * u), 0, 0);
-        });
-        this._mbAdd(tabs, 30 * u, 10);
-
-        const list =
-            this._skinCat === 'all'
-                ? JELLY_SKINS
-                : JELLY_SKINS.filter((sk) => sk.category === this._skinCat);
-        const cols = 2;
-        const gap = 10 * u;
-        const cellW = (tabsW - gap) / 2;
-        const cellH = 86 * u;
-        for (let i = 0; i < list.length; i += cols) {
-            const row = this._uNode(mb.card, 'SkinRow', tabsW, cellH);
-            for (let c = 0; c < cols; c++) {
-                const skin = list[i + c];
-                if (!skin) break;
-                const active = s.activeSkinId === skin.id;
-                const unlocked = s.unlockedSkins.includes(skin.id);
-                const card = this._surface(
-                    row,
-                    `Skin_${skin.id}`,
-                    cellW,
-                    cellH,
-                    18 * u,
-                    active ? '#f6f1ff' : '#f8f3fc',
-                );
-                card.setPosition(-tabsW / 2 + cellW / 2 + c * (cellW + gap), 0, 0);
-
-                // palette bar
-                const pal = this._uNode(card, 'Palette', 34 * u, 34 * u);
-                pal.setPosition(-cellW / 2 + 22 * u, cellH / 2 - 24 * u, 0);
-                const pg = pal.addComponent(Graphics);
-                for (let k = 0; k < 3; k++) {
-                    for (let j = 0; j < 2; j++) {
-                        pg.fillColor = hex(skin.colors[(k + j * 3) % skin.colors.length]);
-                        pg.roundRect(
-                            -17 * u + k * 11 * u,
-                            17 * u - 11 * u - j * 11 * u,
-                            10 * u,
-                            10 * u,
-                            2 * u,
-                        );
-                        pg.fill();
-                    }
-                }
-
-                const tag = this._uNode(card, 'Tag', 42 * u, 16 * u);
-                tag.setPosition(cellW / 2 - 26 * u, cellH / 2 - 18 * u, 0);
-                const tagBg = this._surface(tag, 'TagBg', 42 * u, 16 * u, 8 * u, active ? C.purple : '#efe6fa');
-                tagBg.setPosition(0, 0, 0);
-                this._label(tagBg, skin.tag, 9, active ? hex(C.white) : hex('#673ab7'), 40 * u, 16 * u, true);
-
-                const name = this._label(
-                    card,
-                    skin.name,
-                    12,
-                    hex(C.ink),
-                    cellW - 16 * u,
-                    16 * u,
-                    true,
-                    'left',
-                );
-                name.node.setPosition(0, 2 * u, 0);
-
-                const cta = this._surface(
-                    card,
-                    'Cta',
-                    cellW - 20 * u,
-                    17 * u,
-                    8 * u,
-                    active ? C.purple : unlocked ? '#ede4f7' : C.gold,
-                );
-                cta.setPosition(0, -cellH / 2 + 14 * u, 0);
-                this._label(
-                    cta,
-                    active ? '✓ Equipped' : unlocked ? 'Use Skin' : `🍬 ${skin.cost}`,
-                    10,
-                    active ? hex(C.white) : unlocked ? hex('#4a305c') : hex(C.goldInk),
-                    cellW - 24 * u,
-                    17 * u,
-                    true,
-                );
-
-                card.addComponent(Button);
-                card.on(Button.EventType.CLICK, () => {
-                    this.controller?.selectOrUnlockSkin(skin.id);
-                    this._rebuildModal();
-                });
-            }
-            this._mbAdd(row, cellH, gap);
-        }
-        this._mbText(`Balance: 🍬 ${s.coins} · tap the ad chip for +30`, 11, '#846d91', 18);
-    }
-
     private _buildLeaderboard(): void {
         const s = this._state!;
         const u = this._u;
         const mb = this._mb!;
-        this._mbHeader('Global Leaderboard', this._closeButton());
+        this._mbHeader('Leaderboard', this._closeButton());
 
         const tabsW = mb.w - 40 * u;
         const tabW = (tabsW - 4 * 5 * u) / 5;
@@ -1331,15 +1170,26 @@ export class JellyHUD extends Component {
             );
             b.node.setPosition(-tabsW / 2 + tabW / 2 + i * (tabW + 5 * u), 0, 0);
         });
-        this._mbAdd(tabs, 30 * u, 10);
+        this._mbAdd(tabs, 30 * u, 12);
 
-        const localLb = getGlobalLeaderboard(this._lbSize, s.playerName, s.bestRecords[this._lbSize]);
-        const rowCount = Math.max(1, Math.min(6, localLb.entries.length));
-        const rowH = 26 * u;
-        const rowsH = rowCount * (rowH + 4 * u);
+        const rowCount = 6;
+        const rowH = 28 * u;
+        const rowsH = rowCount * (rowH + 5 * u);
         const rowsNode = this._uNode(mb.card, 'Rows', tabsW, rowsH);
-        const renderRows = (entries: typeof localLb.entries) => {
+        const renderRows = (entries: Array<{
+            rank: number;
+            name: string;
+            region: string;
+            timeMs: number;
+            moves: number;
+            isPlayer?: boolean;
+        }>, emptyText: string) => {
             rowsNode.removeAllChildren();
+            if (entries.length === 0) {
+                this._label(rowsNode, emptyText, 12, hex('#846d91'), tabsW - 24 * u, rowsH, false);
+                return;
+            }
+            const nameW = Math.max(80 * u, tabsW - 178 * u);
             entries.slice(0, 6).forEach((e, idx) => {
                 const row = this._surface(
                     rowsNode,
@@ -1349,9 +1199,9 @@ export class JellyHUD extends Component {
                     12 * u,
                     e.isPlayer ? '#ede3ff' : '#f7f3fb',
                 );
-                row.setPosition(0, rowsH / 2 - rowH / 2 - idx * (rowH + 4 * u), 0);
-                this._label(row, `#${e.rank}`, 12, hex(C.purple), 40 * u, rowH, true, 'left').node.setPosition(
-                    -tabsW / 2 + 22 * u,
+                row.setPosition(0, rowsH / 2 - rowH / 2 - idx * (rowH + 5 * u), 0);
+                this._label(row, `#${e.rank}`, 12, hex(C.purple), 34 * u, rowH, true, 'left', true).node.setPosition(
+                    -tabsW / 2 + 24 * u,
                     0,
                     0,
                 );
@@ -1360,41 +1210,40 @@ export class JellyHUD extends Component {
                     `${e.name} (${e.region})`,
                     12,
                     hex(C.ink),
-                    tabsW - 190 * u,
+                    nameW,
                     rowH,
                     false,
                     'left',
-                ).node.setPosition(-tabsW / 2 + 60 * u + (tabsW - 190 * u) / 2, 0, 0);
+                    true,
+                ).node.setPosition(-tabsW / 2 + 46 * u + nameW / 2, 0, 0);
                 this._label(
                     row,
                     `${formatDurationMs(e.timeMs)} · ${e.moves}m`,
                     12,
                     hex(C.ink),
-                    120 * u,
+                    118 * u,
                     rowH,
                     true,
                     'left',
-                ).node.setPosition(tabsW / 2 - 60 * u, 0, 0);
+                    true,
+                ).node.setPosition(tabsW / 2 - 64 * u, 0, 0);
             });
         };
-        renderRows(localLb.entries);
-        this._mbAdd(rowsNode, rowsH, 10);
+        renderRows([], 'Loading…');
+        this._mbAdd(rowsNode, rowsH, 12);
 
-        fetchGlobalLeaderboard(
-            this._lbSize,
-            s.playerId,
-            s.playerName,
-            s.bestRecords[this._lbSize],
-        ).then((live) => {
-            if (this._modal === 'leaderboard' && rowsNode.isValid) renderRows(live.entries);
+        fetchGlobalLeaderboard(this._lbSize, s.playerId).then((live) => {
+            if (this._modal !== 'leaderboard' || !rowsNode.isValid) return;
+            renderRows(
+                live.entries,
+                live.isLive ? 'No scores yet' : 'Offline',
+            );
         });
 
-        const rec = getRecommendedChallenge(s.unlockedLevel);
         this._mbButton(`Start ${this._lbSize}×${this._lbSize} Race`, 'primary', () => {
             this._close();
             this.controller?.startChallenge(this._lbSize);
         });
-        this._mbText(`Recommended: ${rec.size}×${rec.size}`, 11, '#846d91', 16);
     }
 
     private _buildLevels(): void {

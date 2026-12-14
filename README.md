@@ -5,7 +5,7 @@
 ## 目录结构
 
 - `assets/effects/jelly-cubelet.effect` — 自定义 GPU 果冻着色器（顶点按压凹陷、切片晃动、落地挤压变形、菲涅尔边缘光、次表面散射）。
-- `assets/scripts/core/` — 纯 TypeScript 核心逻辑（零引擎依赖，可通过 `npm test` 独立单测）：
+  - `assets/scripts/core/` — 纯 TypeScript 核心逻辑（零引擎依赖，可通过 `npm test` 独立单测）：
   - `JellyEngine.ts`：离散整数晶格魔方引擎（2×2 / 3×3 / 4×4、Undo、智能 Hint、图案校验）。
   - `JellyLevels.ts`：30 关残局渐进关卡（1~2 步新手引导 → 图案挑战 → 4×4 试炼）+ 每日甜品挑战。
   - `JellySkins.ts`：6 套可解锁甜品果冻材质图鉴（经典水果冻、水晶琉璃冻、焦糖奶盖布丁、宇治抹茶红豆、气泡霓虹苏打、星空夜光冻）。

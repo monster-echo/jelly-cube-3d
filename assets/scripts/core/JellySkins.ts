@@ -28,7 +28,8 @@ export interface JellySkinDef {
     subtitle: string;
     category: JellySkinCategory;
     tag: string;
-    cost: number;
+    /** Optional level milestone that auto-unlocks this skin (also unlockable early via rewarded ad). */
+    unlockLevel?: number;
     /** 6 face colors in [U, D, F, B, R, L] order as hex RGB strings. */
     colors: readonly [string, string, string, string, string, string];
     /** Background studio gradient top/bottom hex. */
@@ -51,7 +52,7 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Coconut · Lemon · Mint · Sky · Coral · Orange',
         category: 'jelly',
         tag: 'FREE',
-        cost: 0,
+        unlockLevel: 0,
         colors: ['#FFFDFB', '#FFE338', '#38E56B', '#369EFF', '#FF3F6C', '#FF962E'],
         backdropTop: '#F7EAFF',
         backdropBottom: '#EDD6FC',
@@ -70,7 +71,6 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Japanese watercolor dessert jigsaw',
         category: 'art',
         tag: 'AI ART',
-        cost: 120,
         wholeFaceJigsaw: true,
         remoteTextureUrl: './textures/dessert_sticker.png',
         colors: ['#FFF8F4', '#FFE5A3', '#C5ECD0', '#C4E2FF', '#FFB5C8', '#FFD0B5'],
@@ -91,7 +91,6 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Chibi picture-book kitten jigsaw',
         category: 'art',
         tag: 'AI ART',
-        cost: 160,
         wholeFaceJigsaw: true,
         remoteTextureUrl: './textures/pet_sticker.png',
         colors: ['#FFF9FB', '#FFECB3', '#C9F0D8', '#CDE4FF', '#FFC2D9', '#FFD8BE'],
@@ -112,7 +111,7 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Glassy translucency & frost rim',
         category: 'jelly',
         tag: 'GLASS',
-        cost: 80,
+        unlockLevel: 3,
         colors: ['#F7FCFF', '#FFF099', '#5FF0D0', '#5CB3FF', '#FF75B0', '#FFB066'],
         backdropTop: '#EEF8FF',
         backdropBottom: '#DCEEFF',
@@ -131,7 +130,7 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Creamy pastel & soft custard gloss',
         category: 'jelly',
         tag: 'SOFT',
-        cost: 100,
+        unlockLevel: 6,
         colors: ['#FFF9EE', '#F7D27A', '#9ED9B0', '#8FB8DE', '#EC8B96', '#F0AC6E'],
         backdropTop: '#FFF8ED',
         backdropBottom: '#F7E7D4',
@@ -150,7 +149,7 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Japanese tea & red bean palette',
         category: 'jelly',
         tag: 'ZEN',
-        cost: 140,
+        unlockLevel: 10,
         colors: ['#FAF6EC', '#EBD582', '#6FB373', '#608FA8', '#C95A6B', '#D9885B'],
         backdropTop: '#F3F8EE',
         backdropBottom: '#E0EDD8',
@@ -169,7 +168,7 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Cozy velvet fuzz toy blocks',
         category: 'fx',
         tag: 'PLUSH FX',
-        cost: 200,
+        unlockLevel: 15,
         colors: ['#FFF7F0', '#FFE08A', '#9ED9A8', '#98C4F0', '#F598B2', '#F7B57E'],
         backdropTop: '#FFF6EE',
         backdropBottom: '#F5E4D6',
@@ -189,7 +188,6 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Rippling water & animated caustics',
         category: 'fx',
         tag: 'LIQUID FX',
-        cost: 240,
         colors: ['#F2FCFF', '#FFF088', '#52EBC2', '#47A3FF', '#FF66A3', '#FF9F54'],
         backdropTop: '#EBF8FF',
         backdropBottom: '#D6EEFF',
@@ -209,7 +207,6 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: 'Flowing quicksand & gold sparkles',
         category: 'fx',
         tag: 'SAND FX',
-        cost: 280,
         colors: ['#FFF8FA', '#FFE270', '#7AE8AE', '#7BA8FF', '#FF72B6', '#FFA05C'],
         backdropTop: '#261D38',
         backdropBottom: '#35274F',
@@ -229,7 +226,6 @@ export const JELLY_SKINS: readonly JellySkinDef[] = [
         subtitle: '7-day streak reward · Night glow',
         category: 'fx',
         tag: 'STREAK',
-        cost: 320,
         colors: ['#EFEBFF', '#FFD95A', '#47F0C5', '#5C7CFF', '#FF57A8', '#FF8E53'],
         backdropTop: '#1E1933',
         backdropBottom: '#2E2147',

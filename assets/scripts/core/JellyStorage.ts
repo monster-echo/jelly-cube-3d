@@ -12,7 +12,7 @@ export interface JellySaveData {
     version: number;
     unlockedLevel: number;
     levelStars: Record<number, number>;
-    coins: number;
+    hints: number;
     unlockedSkins: string[];
     activeSkin: string;
     dailyCompletedDate: string;
@@ -37,7 +37,7 @@ export function defaultSaveData(): JellySaveData {
         version: 1,
         unlockedLevel: 1,
         levelStars: {},
-        coins: 120,
+        hints: 3,
         unlockedSkins: ['classic'],
         activeSkin: 'classic',
         dailyCompletedDate: '',
@@ -104,6 +104,7 @@ export function loadSaveData(): JellySaveData {
         return {
             ...base,
             ...parsed,
+            hints: typeof parsed.hints === 'number' && parsed.hints >= 0 ? parsed.hints : base.hints,
             levelStars: parsed.levelStars ?? base.levelStars,
             bestRecords: parsed.bestRecords ?? base.bestRecords,
             unlockedSkins: Array.isArray(parsed.unlockedSkins) && parsed.unlockedSkins.length > 0

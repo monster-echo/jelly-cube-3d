@@ -130,6 +130,22 @@ echo "project: $PROJ_DIR"
 # overlap"). AGP 8.7.3 handles compileSdk 35 — required by play-services-ads 24.
 sed -i.bak "s/classpath 'com.android.tools.build:gradle:8.0.2'/classpath 'com.android.tools.build:gradle:8.13.0'/" \
 	"$PROJ_DIR/build.gradle" && rm -f "$PROJ_DIR/build.gradle.bak"
+if ! grep -q "com.google.gms:google-services" "$PROJ_DIR/build.gradle"; then
+	python3 - "$PROJ_DIR/build.gradle" <<'PY'
+import sys
+p = sys.argv[1]
+src = open(p).read()
+anchor = "classpath 'com.android.tools.build:gradle:8.13.0'"
+add = (
+    anchor + "\n"
+    "        classpath 'com.google.gms:google-services:4.4.2'\n"
+    "        classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.2'"
+)
+if anchor in src:
+    open(p, "w").write(src.replace(anchor, add, 1))
+PY
+	echo "root build.gradle: google-services & firebase-crashlytics-gradle classpaths injected"
+fi
 echo "AGP: 8.13.0"
 
 GRADLE_PROPS="$PROJ_DIR/gradle.properties"
@@ -183,6 +199,10 @@ echo "== AdMob + bridge integration"
 JAVA_DIR="$NATIVE_DIR/app/src/main/java/com/jellycube3d/bridge"
 mkdir -p "$JAVA_DIR"
 cp "$ROOT/native/android/AdMobBridge.java" "$ROOT/native/android/HapticsBridge.java" "$JAVA_DIR/"
+if [[ -f "$ROOT/firebase/google-services.json" ]]; then
+	cp "$ROOT/firebase/google-services.json" "$NATIVE_DIR/app/google-services.json"
+	echo "Firebase: google-services.json copied to $NATIVE_DIR/app/"
+fi
 
 # 2. Inject the AdMob APPLICATION_ID meta-data into <application> and VIBRATE permission.
 if ! grep -q "android.permission.VIBRATE" "$MAIN_MANIFEST"; then
@@ -293,6 +313,21 @@ else:
         src,
     )
 
+# UMP is explicit and pinned: ad requests must wait until consent handling says
+# they are allowed. The privacy-options form is also reachable from the game menu.
+if "com.google.android.ump:user-messaging-platform" not in src:
+    src = src.replace(
+        "dependencies {\n",
+        "dependencies {\n    implementation 'com.google.android.ump:user-messaging-platform:4.0.0'\n",
+        1,
+    )
+else:
+    src = re.sub(
+        r"com\.google\.android\.ump:user-messaging-platform:[0-9.]+",
+        "com.google.android.ump:user-messaging-platform:4.0.0",
+        src,
+    )
+
 if "resolutionStrategy" not in src and "\ndependencies {" in src:
     src = src.replace(
         "\ndependencies {",
@@ -302,6 +337,23 @@ if "resolutionStrategy" not in src and "\ndependencies {" in src:
         "    }\n}\n\ndependencies {",
         1,
     )
+
+# 3c-2. Firebase Analytics + Crashlytics (BoM 33.7.0)
+if "com.google.firebase:firebase-bom" not in src:
+    src = src.replace(
+        "dependencies {\n",
+        "dependencies {\n"
+        "    implementation platform('com.google.firebase:firebase-bom:33.7.0')\n"
+        "    implementation 'com.google.firebase:firebase-analytics'\n"
+        "    implementation 'com.google.firebase:firebase-crashlytics'\n",
+        1,
+    )
+gs_json = os.path.join(os.path.dirname(gradle_path), "google-services.json")
+if os.path.isfile(gs_json):
+    if "com.google.gms.google-services" not in src:
+        src += "\napply plugin: 'com.google.gms.google-services'\n"
+    if "com.google.firebase.crashlytics" not in src:
+        src += "apply plugin: 'com.google.firebase.crashlytics'\n"
 
 open(gradle_path, "w").write(src)
 
