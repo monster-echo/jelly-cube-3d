@@ -477,15 +477,22 @@ export class JellyGameController extends Component {
         );
         if (ok && !this._sharedToday) {
             this._sharedToday = true;
-            this._save.hints += 1;
+            this._save.hints += 100;
             persistSaveData(this._save);
             JellyAudio.playSolveChord();
-            this._emit('Shared! +1 Hint');
+            this._emit('Shared! +100 Hints');
         }
     }
 
     rateApp(): void {
         PlatformBridge.openStoreReview();
+        if (!this._save.ratedRewardClaimed) {
+            this._save.ratedRewardClaimed = true;
+            this._save.hints += 100;
+            persistSaveData(this._save);
+            JellyAudio.playSolveChord();
+            this._emit('Thanks for rating! +100 Hints');
+        }
     }
 
     async selectOrUnlockSkin(skinId: string): Promise<boolean> {

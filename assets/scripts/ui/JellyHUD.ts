@@ -974,11 +974,11 @@ export class JellyHUD extends Component {
 
     private _buildMenu(): void {
         this._mbTitle('Menu');
-        this._mbButton('Share (+1 Hint)', 'primary', () => {
+        this._mbButton('Share (+100 Hints)', 'primary', () => {
             this._close();
             void this.controller?.shareForHints();
         });
-        this._mbButton('Rate', 'secondary', () => {
+        this._mbButton('Rate (+100 Hints)', 'secondary', () => {
             this._close();
             this.controller?.rateApp();
         });

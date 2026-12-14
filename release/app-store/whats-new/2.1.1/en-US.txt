@@ -1,0 +1,6 @@
+• Redesigned 3D glossy jelly UI & crisp full-screen iPad layout
+• New calm, relaxing background music
+• Rewarded videos now grant +5 Smart Hints with continuous slice highlight
+• Auto-replay your winning solve (with instant Skip) so you can admire your finished cube
+• Cleaner, distraction-free experience (no banner ads, no coins)
+• Smoother 360° camera rotation with fixed floating pedestal
