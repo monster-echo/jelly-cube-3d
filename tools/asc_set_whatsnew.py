@@ -21,7 +21,11 @@ import urllib.request
 import jwt  # PyJWT[crypto]
 
 API = 'https://api.appstoreconnect.apple.com/v1'
-NOTES_ROOT = pathlib.Path(__file__).resolve().parent.parent / 'release/app-store/release-notes'
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+NOTES_CANDIDATES = [
+    REPO_ROOT / 'release/app-store/whats-new',
+    REPO_ROOT / 'release/app-store/release-notes',
+]
 
 
 def token():
@@ -68,13 +72,28 @@ def main() -> int:
         print('ASC app record not found for', args.bundle)
         return 2
 
-    q = urllib.parse.urlencode({'filter[versionString]': args.version, 'limit': 10})
-    s, vers = call('GET', f'/apps/{app_id}/appStoreVersions?' + q)
+    s, vers = call('GET', f'/apps/{app_id}/appStoreVersions?' + urllib.parse.urlencode({'filter[platform]': 'IOS', 'limit': 20}))
+    all_ios = vers.get('data') or []
     version = None
-    for v in (vers.get('data') or []):
-        if v['attributes'].get('platform') == 'IOS':
+    for v in all_ios:
+        if v['attributes'].get('versionString') == args.version:
             version = v
             break
+    if version is None:
+        # Reuse an existing editable draft version (e.g. PREPARE_FOR_SUBMISSION) by updating its versionString
+        editable_states = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED'}
+        for v in all_ios:
+            if v['attributes'].get('appStoreState') in editable_states:
+                old_ver = v['attributes'].get('versionString')
+                s, patched = call('PATCH', f'/appStoreVersions/{v["id"]}', {'data': {
+                    'type': 'appStoreVersions',
+                    'id': v['id'],
+                    'attributes': {'versionString': args.version},
+                }})
+                if s == 200:
+                    print(f'Reused editable ASC version {old_ver} -> {args.version}')
+                    version = patched['data']
+                    break
     if version is None:
         s, created = call('POST', '/appStoreVersions', {'data': {
             'type': 'appStoreVersions',
@@ -88,9 +107,9 @@ def main() -> int:
     vid = version['id']
     print(f'ASC version {args.version} [{version["attributes"].get("appStoreState")}] = {vid[:8]}')
 
-    notes_dir = NOTES_ROOT / args.version
-    if not notes_dir.is_dir():
-        print(f'Missing what-is-new notes directory: {notes_dir}')
+    notes_dir = next((root / args.version for root in NOTES_CANDIDATES if (root / args.version).is_dir()), None)
+    if not notes_dir:
+        print(f'Missing what-is-new notes directory for {args.version}')
         return 2
     notes = []
     for f in sorted(notes_dir.glob('*.txt')):

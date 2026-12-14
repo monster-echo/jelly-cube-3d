@@ -28,6 +28,10 @@ if [[ -f "$ROOT/release.env" ]]; then
 	source "$ROOT/release.env"
 fi
 STAGE="${STAGE:-ipa}"
+if [[ "$STAGE" == "ipa" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+	echo "Release IPA builds must run via GitHub Actions (push a cocos-vX.Y.Z tag)." >&2
+	exit 1
+fi
 TEAM_ID="${TEAM_ID:-2VA9TC6SG4}"
 BUNDLE_ID="${BUNDLE_ID:-tech.zhongbei.jellycube3d}"
 APP_NAME="${APP_NAME:-jellycube3d}"

@@ -22,6 +22,10 @@ if [[ -f "$ROOT/release.env" ]]; then
 	source "$ROOT/release.env"
 fi
 STAGE="${STAGE:-release}"
+if [[ "$STAGE" == "release" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+	echo "Release builds must run via GitHub Actions (push a cocos-vX.Y.Z tag)." >&2
+	exit 1
+fi
 TARGET_SDK="${TARGET_SDK:-36}"
 MIN_SDK="${MIN_SDK:-24}"
 COMPILE_SDK="${COMPILE_SDK:-36}"
@@ -109,12 +113,30 @@ PY
 
 echo "== Cocos CLI build -> Gradle project"
 rm -rf "$BUILD_DIR"
+# Git tracks only native/engine/android/app/proguard-rules.pro; on a clean CI runner
+# that partial directory causes Cocos CLI to skip template creation and fail with ENOENT
+# on res/values/strings.xml. Stash proguard-rules.pro, let Cocos populate the full
+# template cleanly, then restore proguard-rules.pro.
+TEMPLATE_ANDROID="$ROOT/native/engine/android"
+STASH_PROGUARD=""
+if [[ -d "$TEMPLATE_ANDROID" && ! -f "$TEMPLATE_ANDROID/res/values/strings.xml" ]]; then
+	if [[ -f "$TEMPLATE_ANDROID/app/proguard-rules.pro" ]]; then
+		STASH_PROGUARD="$ROOT/.tmp/proguard-rules.pro.bak"
+		cp "$TEMPLATE_ANDROID/app/proguard-rules.pro" "$STASH_PROGUARD"
+	fi
+	rm -rf "$TEMPLATE_ANDROID"
+fi
 # Exit code 36 is Cocos' documented CLI-build success; 32 invalid parameters,
 # 34 build error. One line only: a newline inside --build silently no-ops.
 set +e
 "$CC_BIN" --project "$ROOT" --build "configPath=$RESOLVED"
 rc=$?
 set -e
+if [[ -n "$STASH_PROGUARD" && -f "$STASH_PROGUARD" ]]; then
+	mkdir -p "$TEMPLATE_ANDROID/app"
+	cp "$STASH_PROGUARD" "$TEMPLATE_ANDROID/app/proguard-rules.pro"
+	rm -f "$STASH_PROGUARD"
+fi
 if [[ $rc != 36 && $rc != 0 ]]; then
 	echo "Cocos CLI build failed with exit code $rc (36=ok, 32=bad params, 34=build error)" >&2
 	exit 1
